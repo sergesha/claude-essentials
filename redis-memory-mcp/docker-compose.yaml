@@ -10,7 +10,6 @@ services:
   redis:
     image: redis/redis-stack-server:latest   # server-only: same RediSearch/HNSW modules, without the RedisInsight web GUI
     container_name: redis-stack
-    platform: linux/amd64
     ports:
       - "6379:6379"
     environment:

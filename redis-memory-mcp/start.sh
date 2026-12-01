@@ -44,11 +44,33 @@ fi
 IMAGE="ghcr.io/sergesha/redis-memory-mcp:$VERSION"
 export REDIS_MEMORY_MCP_IMAGE="$IMAGE"
 export REDIS_MEMORY_EMBEDDINGS_IMAGE="ghcr.io/sergesha/redis-memory-embeddings:$VERSION"
-# Version tags are immutable. A cached release works without contacting GHCR.
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  log "Pulling $IMAGE..."
-  docker pull "$IMAGE" >&2
-fi
+# Resolve the container engine's host rather than the architecture of this shell.
+NATIVE_PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/null || true)"
+case "$NATIVE_PLATFORM" in
+  linux/amd64|linux/arm64) ;;
+  *) NATIVE_PLATFORM="$(docker info --format '{{.Host.OS}}/{{.Host.Arch}}' 2>/dev/null || true)" ;;
+esac
+case "$NATIVE_PLATFORM" in
+  linux/amd64|linux/arm64) ;;
+  *) log "A Linux AMD64 or ARM64 Docker or Podman host is required."; exit 1 ;;
+esac
+export DOCKER_DEFAULT_PLATFORM="$NATIVE_PLATFORM"
+
+ensure_native_image() {
+  local reference="$1" platform
+  platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$reference" 2>/dev/null || true)"
+  if [[ "$platform" != "$NATIVE_PLATFORM" ]]; then
+    log "Pulling $reference for $NATIVE_PLATFORM..."
+    docker pull --platform "$NATIVE_PLATFORM" "$reference" >&2
+    platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$reference")"
+    if [[ "$platform" != "$NATIVE_PLATFORM" ]]; then
+      log "Image $reference has platform $platform; expected $NATIVE_PLATFORM."
+      return 1
+    fi
+  fi
+}
+# Cached images of the right architecture can be used without a network pull.
+ensure_native_image "$IMAGE"
 # Bind this invocation to the pulled registry digest, not a mutable local tag.
 IMAGE="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
 if [[ ! "$IMAGE" =~ ^ghcr.io/sergesha/redis-memory-mcp@sha256:[a-f0-9]{64}$ ]]; then
@@ -69,15 +91,28 @@ if [ "$MODE" = dedicated ]; then
   if [ -f "$WORK_DIR/docker-compose.local.yaml" ]; then
     compose+=(-f "$WORK_DIR/docker-compose.local.yaml")
   fi
-  # The final override selects this release even if an old local override named a
-  # locally built image. All other operator settings and relative mounts survive.
+  # Keep the qualified embeddings image and the host platform when a cached
+  # Compose file predates native selection. Preserve the existing storage mounts.
   release_file="$WORK_DIR/docker-compose.release.yaml"
   temporary="$(mktemp "$WORK_DIR/release.XXXXXX.yaml")"
   trap 'rm -f "$temporary"' EXIT
-  printf 'services:\n  embeddings:\n    image: %s\n' "$REDIS_MEMORY_EMBEDDINGS_IMAGE" > "$temporary"
+  # Expand the platform and release in each Compose process. Concurrent
+  # launchers can share this file without substituting each other's settings.
+  cat > "$temporary" <<'YAML'
+services:
+  redis:
+    platform: ${DOCKER_DEFAULT_PLATFORM:?Expected the container engine platform}
+  embeddings:
+    image: ${REDIS_MEMORY_EMBEDDINGS_IMAGE:?Expected the release image}
+    platform: ${DOCKER_DEFAULT_PLATFORM:?Expected the container engine platform}
+YAML
   mv "$temporary" "$release_file"
   trap - EXIT
   compose+=(-f "$release_file")
+  backend_images="$("${compose[@]}" config --images redis embeddings)"
+  while IFS= read -r backend_image; do
+    ensure_native_image "$backend_image"
+  done <<< "$backend_images"
   "${compose[@]}" up -d --no-build --pull missing --wait --wait-timeout 180 redis embeddings >&2
 else
   log "Shared mode: using the existing backend."
@@ -141,15 +176,90 @@ export NAMESPACE="${NAMESPACE:-}"
 export CHUNK_MAX_TOKENS="${CHUNK_MAX_TOKENS:-256}"
 export EMBED_DIMENSION="${EMBED_DIMENSION:-256}"
 
-exec docker run --rm -i \
-  --add-host=host.docker.internal:host-gateway \
-  "${NETWORK_ARGS[@]}" \
-  "${SOCKET_MOUNT_ARGS[@]}" \
-  -e REDIS_URL \
-  -e EMBED_URL \
-  -e EMBED_SOCKET \
-  -e INDEX_NAME \
-  -e NAMESPACE \
-  -e CHUNK_MAX_TOKENS \
-  -e EMBED_DIMENSION \
-  "$IMAGE"
+CONTAINER_ARGS=(
+  --platform "$NATIVE_PLATFORM"
+  --add-host=host.docker.internal:host-gateway
+  "${NETWORK_ARGS[@]}"
+  "${SOCKET_MOUNT_ARGS[@]}"
+  -e REDIS_URL
+  -e EMBED_URL
+  -e EMBED_SOCKET
+  -e INDEX_NAME
+  -e NAMESPACE
+  -e CHUNK_MAX_TOKENS
+  -e EMBED_DIMENSION
+)
+
+broker_identity() {
+  local key_file="$WORK_DIR/.broker-key" candidate key digest
+  if [[ ! -e "$key_file" ]]; then
+    candidate="$(mktemp "$WORK_DIR/.broker-key.XXXXXX")" || return 1
+    if ! od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]' > "$candidate"; then
+      rm -f "$candidate"
+      return 1
+    fi
+    if ! ln "$candidate" "$key_file" 2>/dev/null && [[ ! -f "$key_file" ]]; then
+      rm -f "$candidate"
+      return 1
+    fi
+    rm -f "$candidate"
+  fi
+  if [[ -L "$key_file" || ! -O "$key_file" ]]; then
+    return 1
+  fi
+  local mode
+  mode="$(stat -c %a "$key_file" 2>/dev/null || stat -f %Lp "$key_file")" || return 1
+  [[ "$mode" == 600 ]] || return 1
+  key="$(cat "$key_file")" || return 1
+  [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
+
+  local -a hash_command
+  if command -v sha256sum >/dev/null 2>&1; then
+    hash_command=(sha256sum)
+  else
+    hash_command=(shasum -a 256)
+  fi
+  # The private suffix and NUL separators hide credentials and preserve exact field boundaries.
+  digest="$(printf '%s\0' "$IMAGE" "$MODE" "${DOCKER_CONTEXT:-}" "${DOCKER_HOST:-}" \
+    "$(id -u)" "$(id -G)" "${REDIS_MEMORY_MCP_NETWORK:-}" "${REDIS_MEMORY_MCP_SOCKET_DIR:-}" \
+    "$REDIS_URL" "$EMBED_URL" "$EMBED_SOCKET" "$INDEX_NAME" "$NAMESPACE" \
+    "$CHUNK_MAX_TOKENS" "$EMBED_DIMENSION" "$key" | "${hash_command[@]}")" || return 1
+  printf '%s\n' "${digest%% *}"
+}
+
+case "${REDIS_MEMORY_MCP_REUSE_PROCESS:-0}" in
+  0) exec docker run --rm -i "${CONTAINER_ARGS[@]}" "$IMAGE" ;;
+  1) ;;
+  *) log "REDIS_MEMORY_MCP_REUSE_PROCESS expects 0 or 1."; exit 1 ;;
+esac
+
+if [[ "$(docker image inspect --format '{{index .Config.Labels "io.github.sergesha.redis-memory-stdio-broker"}}' "$IMAGE")" != 1 ]]; then
+  log "The selected image does not support process reuse. Select a compatible release or unset REDIS_MEMORY_MCP_REUSE_PROCESS."
+  exit 1
+fi
+
+if ! identity="$(broker_identity)" || [[ ! "$identity" =~ ^[0-9a-f]{64}$ ]]; then
+  log "Could not derive a private reuse identity."
+  exit 1
+fi
+broker="redis-memory-mcp-stdio-$identity"
+label="io.github.sergesha.redis-memory-stdio-profile"
+deadline=$((SECONDS + 15))
+while (( SECONDS < deadline )); do
+  if state="$(docker container inspect --format '{{.Id}} {{.Config.Image}} {{index .Config.Labels "io.github.sergesha.redis-memory-stdio-profile"}} {{.State.Running}}' "$broker" 2>/dev/null)"; then
+    read -r container actual_image actual_identity running <<< "$state"
+    if [[ ! "$container" =~ ^[0-9a-f]{64}$ || "$actual_image" != "$IMAGE" || "$actual_identity" != "$identity" ]]; then
+      log "Existing reuse container does not match the requested profile."
+      exit 1
+    fi
+    if [[ "$running" == true ]] && docker exec "$container" python -m stdio_broker ready >/dev/null 2>&1; then
+      exec docker exec -i "$container" python -m stdio_broker attach
+    fi
+  elif docker run --rm -d --init --name "$broker" --label "$label=$identity" \
+    "${CONTAINER_ARGS[@]}" "$IMAGE" python -m stdio_broker serve >&2; then
+    continue
+  fi
+  sleep 0.2
+done
+log "The Redis Memory reuse container did not become ready."
+exit 1

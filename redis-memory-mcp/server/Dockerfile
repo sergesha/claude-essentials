@@ -40,4 +40,5 @@ ENV EMBED_HOST=0.0.0.0 EMBED_PORT=80 HF_HOME=/data
 CMD ["redis-memory-embeddings"]
 
 FROM base AS mcp
+LABEL io.github.sergesha.redis-memory-stdio-broker=1
 CMD ["redis-memory-mcp"]

@@ -26,4 +26,4 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-only-include = ["memory_mcp.py", "embedding.py", "embedding_service.py", "chunking.py", "memory_index.py", "migrate.py", "licenses"]
+only-include = ["memory_mcp.py", "embedding.py", "embedding_service.py", "chunking.py", "memory_index.py", "migrate.py", "stdio_broker.py", "licenses"]

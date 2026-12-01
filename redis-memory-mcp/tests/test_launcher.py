@@ -2,13 +2,16 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 class LauncherTests(unittest.TestCase):
-    def run_launcher(self, mode='shared', fail_pull=False, cached=False, lookup_fails=False, ref=None, shell="bash"):
+    def run_launcher(self, mode='shared', fail_pull=False, cached=False, lookup_fails=False, ref=None, shell="bash",
+                     reuse="0", scenario="", namespace="same-namespace", host="linux/arm64",
+                     cached_platform="linux/arm64"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin = root / 'bin'; bin.mkdir()
@@ -16,9 +19,11 @@ class LauncherTests(unittest.TestCase):
             (work / '.installed-ref').write_text('redis-memory-mcp-v0.12.0\n')
             (work / 'docker-compose.yaml').write_text((ROOT / 'docker-compose.yaml').read_text())
             (work / 'docker-compose.local.yaml').write_text('services: {}\n')
+            key = work / '.broker-key'
+            key.write_text('a' * 64)
+            key.chmod(0o600)
             log = root / 'calls'
-            stub = '''#!/usr/bin/env python3
-import json,os,sys
+            stub = '#!' + sys.executable + '\n' + '''import json,os,sys
 from pathlib import Path
 a=sys.argv[1:]
 with open(os.environ['CALLS'],'a') as f:f.write(json.dumps([Path(sys.argv[0]).name,*a])+'\\n')
@@ -28,10 +33,45 @@ if Path(sys.argv[0]).name=='curl':
   print('[{"tag_name": "redis-memory-mcp-v0.12.0"}]')
  elif '-o' in a:Path(a[a.index('-o')+1]).write_text('services: {}\\n')
 else:
- if a[:2]==['image','inspect']:
-  if '--format' in a:print('ghcr.io/sergesha/redis-memory-mcp@sha256:'+'a'*64)
-  elif os.environ['CACHED']!='1':sys.exit(1)
+ if a[0]=='version':
+  if os.environ['SCENARIO']=='podman':sys.exit(1)
+  print(os.environ['HOST_PLATFORM'])
+ if a[0]=='info':
+  print(os.environ['HOST_PLATFORM'])
+ if a[:2]==['image','inspect'] and '--format' in a:
+  template=a[a.index('--format')+1]
+  if 'stdio-broker' in template:
+   print('0' if os.environ['SCENARIO']=='unsupported' else '1')
+  elif '.Architecture' in template:
+   calls=[json.loads(line) for line in Path(os.environ['CALLS']).read_text().splitlines()]
+   pulled=any(call[:2]==['docker','pull'] and call[-1]==a[-1] for call in calls)
+   if pulled:
+    print(os.environ['CACHED_PLATFORM'] if os.environ['SCENARIO']=='wrong-after-pull' else os.environ['HOST_PLATFORM'])
+   elif os.environ['CACHED']=='1':print(os.environ['CACHED_PLATFORM'])
+   else:sys.exit(1)
+  else:print('ghcr.io/sergesha/redis-memory-mcp@sha256:'+'a'*64)
+ if a[0]=='compose' and 'config' in a:
+  override=Path(a[a.index('config')-1]).read_text()
+  assert override.count('platform: ${DOCKER_DEFAULT_PLATFORM:')==2
+  assert 'image: ${REDIS_MEMORY_EMBEDDINGS_IMAGE:' in override
+  print('redis/redis-stack-server:latest')
+  print('ghcr.io/sergesha/redis-memory-embeddings:0.12.0')
  if a[0]=='pull' and os.environ['FAIL_PULL']=='1':sys.exit(1)
+ state=Path(os.environ['CALLS']).with_name('broker')
+ if a[:2]==['container','inspect']:
+  if not state.exists():sys.exit(1)
+  print(state.read_text())
+ if a[0]=='run' and '-d' in a:
+  identity=a[a.index('--label')+1].split('=',1)[1]
+  if os.environ['SCENARIO']=='mismatch':identity='b'*64
+  state.write_text('c'*64+' '+a[-5]+' '+identity+' true')
+  if os.environ['SCENARIO']=='race':sys.exit(125)
+ if a[0]=='exec' and a[-1]=='ready' and os.environ['SCENARIO']=='expired':
+  expiry=state.with_name('expired')
+  if not expiry.exists():
+   expiry.touch()
+   state.unlink()
+   sys.exit(1)
 '''
             for command in ['curl', 'docker']:
                 p=bin/command;p.write_text(stub);p.chmod(0o755)
@@ -39,10 +79,12 @@ else:
                  'CALLS':str(log),'LOOKUP_FAIL':str(int(lookup_fails)),'CACHED':str(int(cached)),
                  'FAIL_PULL':str(int(fail_pull)),'REDIS_MEMORY_MCP_MODE':mode,
                  'REDIS_URL':'redis://example:6379/0','EMBED_URL':'http://example:8082',
-                 'NAMESPACE':'same-namespace','CHUNK_MAX_TOKENS':'256','EMBED_DIMENSION':'256'}
+                 'NAMESPACE':namespace,'CHUNK_MAX_TOKENS':'256','EMBED_DIMENSION':'256',
+                 'REDIS_MEMORY_MCP_REUSE_PROCESS':reuse, 'SCENARIO':scenario,
+                 'HOST_PLATFORM':host, 'CACHED_PLATFORM':cached_platform}
             env.pop('REDIS_MEMORY_MCP_REF',None)
             if ref is not None:env['REDIS_MEMORY_MCP_REF']=ref
-            result=subprocess.run([shell,str(ROOT/'start.sh')],env=env,capture_output=True,text=True,timeout=10)
+            result=subprocess.run([shell,str(ROOT/'start.sh')],env=env,capture_output=True,text=True,timeout=25)
             calls=[json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
             return result,calls
 
@@ -54,7 +96,7 @@ else:
         result,calls=self.run_launcher()
         self.assertEqual(result.returncode,0,result.stderr)
         docker=[c[1:] for c in calls if c[0]=='docker']
-        self.assertIn(['pull','ghcr.io/sergesha/redis-memory-mcp:0.12.0'],docker)
+        self.assertIn(['pull','--platform','linux/arm64','ghcr.io/sergesha/redis-memory-mcp:0.12.0'],docker)
         self.assertFalse(any(c[0] in ['build','compose'] for c in docker))
         run=next(c for c in docker if c[0]=='run')
         self.assertEqual(run[-1],'ghcr.io/sergesha/redis-memory-mcp@sha256:'+'a'*64)
@@ -69,6 +111,30 @@ else:
         self.assertTrue(all(any(x.endswith('/docker-compose.local.yaml') for x in c) for c in compose))
         self.assertTrue(any('--no-build' in c for c in compose))
         self.assertFalse(any('--build' in c for c in calls))
+
+    def test_wrong_architecture_cache_is_repulled_for_the_engine(self):
+        result, calls = self.run_launcher(mode="dedicated", cached=True, cached_platform="linux/amd64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pulls = [call for call in calls if call[:2] == ["docker", "pull"]]
+        self.assertEqual({call[-1] for call in pulls}, {
+            "redis/redis-stack-server:latest",
+            "ghcr.io/sergesha/redis-memory-mcp:0.12.0",
+            "ghcr.io/sergesha/redis-memory-embeddings:0.12.0",
+        })
+        self.assertTrue(all(call[2:4] == ["--platform", "linux/arm64"] for call in pulls))
+
+    def test_wrong_platform_after_pull_does_not_run(self):
+        result, calls = self.run_launcher(cached=True, cached_platform="linux/amd64", scenario="wrong-after-pull")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("expected linux/arm64", result.stderr)
+        self.assertFalse(any(call[:2] == ["docker", "run"] for call in calls))
+
+    def test_podman_host_fallback_selects_native_amd64(self):
+        result, calls = self.run_launcher(scenario="podman", host="linux/amd64", cached_platform="linux/amd64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(call[:2] == ["docker", "info"] for call in calls))
+        run, = (call for call in calls if call[:2] == ["docker", "run"])
+        self.assertEqual(run[run.index("--platform") + 1], "linux/amd64")
 
     def test_pull_failure_aborts_without_source_fallback(self):
         result,calls=self.run_launcher(fail_pull=True)
@@ -86,5 +152,45 @@ else:
         self.assertNotEqual(result.returncode,0)
         self.assertIn('docker-compose.build.yaml',result.stderr)
         self.assertFalse(any(c[0]=='docker' for c in calls))
+
+    def test_reuse_keeps_independent_private_stdio_and_current_environment(self):
+        for scenario in ("", "race"):
+            with self.subTest(scenario=scenario):
+                result, calls = self.run_launcher(reuse="1", scenario=scenario, shell="/bin/bash")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                docker = [call[1:] for call in calls if call[0] == "docker"]
+                run, = (call for call in docker if call[0] == "run")
+                self.assertEqual(run[-4:], ["python", "-m", "stdio_broker", "serve"])
+                self.assertIn("CHUNK_MAX_TOKENS", run)
+                self.assertIn("EMBED_DIMENSION", run)
+                self.assertNotIn("-p", run)
+                self.assertNotIn("same-namespace", run)
+                self.assertIn(["exec", "-i", "c" * 64, "python", "-m", "stdio_broker", "attach"], docker)
+                self.assertFalse(any(call[:2] == ["rm", "-f"] for call in docker))
+                self.assertEqual(result.stdout, "")
+
+    def test_reuse_refuses_foreign_broker_and_older_image(self):
+        for scenario in ("mismatch", "unsupported"):
+            with self.subTest(scenario=scenario):
+                result, calls = self.run_launcher(reuse="1", scenario=scenario)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(any(call[:2] == ["docker", "exec"] for call in calls))
+
+    def test_expired_broker_retries_before_forwarding_stdio(self):
+        result, calls = self.run_launcher(reuse="1", scenario="expired")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        docker = [call[1:] for call in calls if call[0] == "docker"]
+        self.assertEqual(sum(call[0] == "run" for call in docker), 2)
+        self.assertEqual([call[-1] for call in docker if call[0] == "exec"], ["ready", "ready", "attach"])
+
+    def test_reuse_identity_covers_namespace(self):
+        def identity(namespace):
+            result, calls = self.run_launcher(reuse="1", namespace=namespace)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            run, = (call for call in calls if call[:2] == ["docker", "run"])
+            return run[run.index("--name") + 1]
+
+        self.assertEqual(identity("one"), identity("one"))
+        self.assertNotEqual(identity("one"), identity("two"))
 
 if __name__=='__main__':unittest.main()

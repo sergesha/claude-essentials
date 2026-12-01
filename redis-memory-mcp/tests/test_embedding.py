@@ -56,3 +56,42 @@ async def test_gemma_truncates_then_normalizes_full_embedding():
         vectors=await Embedder(Profile(), 'http://test',client=client).embed(['text'])
     v=np.frombuffer(vectors[0],dtype='<f4')
     assert v.shape==(256,) and np.isclose(np.linalg.norm(v),1)
+
+
+def test_concurrent_embedders_share_one_verified_tokenizer(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import hashlib
+    import embedding
+    import tokenizers
+
+    data = b'fixture'
+    path = tmp_path / 'tokenizer.json'
+    path.write_bytes(data)
+    monkeypatch.setenv('EMBED_TOKENIZER_PATH', str(path))
+    monkeypatch.setattr(embedding, 'TOKENIZER_SHA256', hashlib.sha256(data).hexdigest())
+    calls = []
+
+    class Tokenizer:
+        @classmethod
+        def from_str(cls, text):
+            calls.append(text)
+            return cls()
+
+        def no_truncation(self):
+            pass
+
+        def no_padding(self):
+            pass
+
+    monkeypatch.setattr(tokenizers, 'Tokenizer', Tokenizer)
+    embedding._load_tokenizer.cache_clear()
+    try:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            instances = list(pool.map(
+                lambda _: embedding.Embedder(embedding.Profile(), 'http://test', client=object()).tokenizer(),
+                range(6),
+            ))
+        assert calls == ['fixture']
+        assert all(instance is instances[0] for instance in instances)
+    finally:
+        embedding._load_tokenizer.cache_clear()
