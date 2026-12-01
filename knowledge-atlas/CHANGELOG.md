@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.4.0...knowledge-atlas-v0.5.0) (2026-12-01)
+
+
+### Features
+
+* **knowledge-atlas:** qualify and publish native AMD64 images ([#162](https://github.com/sergesha/claude-essentials/issues/162)) ([25e2431](https://github.com/sergesha/claude-essentials/commit/25e24319d90ae81314c5be18b240a765f36bb575))
+
 ## [0.4.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.3.4...knowledge-atlas-v0.4.0) (2026-11-25)
 
 
