@@ -11,7 +11,7 @@ from advisories import string
 from image_inventory import export_rootfs, finding_targets, targeted_inventory
 from native_evidence import SWI_OLD, swi_browser_finding
 
-PLATFORMS = {"knowledge-atlas": {"linux/arm64"},
+PLATFORMS = {"knowledge-atlas": {"linux/amd64", "linux/arm64"},
              "redis-memory-mcp": {"linux/amd64", "linux/arm64"},
              "redis-memory-embeddings": {"linux/amd64", "linux/arm64"}}
 RETAINED_SWI = ("sha256:51fadf91d930e65cbd21da768700c7328c2c104a15b069a1c3fdbbf77c83c971",

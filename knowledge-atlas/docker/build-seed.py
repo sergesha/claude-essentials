@@ -1,4 +1,4 @@
-"""Build the immutable ARM64 image payload using the native preparation recipe."""
+"""Build the immutable Linux image payload using the native preparation recipe."""
 import json
 import os
 from pathlib import Path
@@ -104,8 +104,13 @@ def record_native_outputs(root: Path, materials: Path):
 def build():
     root = Path('/opt/atlas-seed')
     revision = os.environ['ATLAS_REVISION']
-    if not re.fullmatch('[0-9a-f]{40}', revision) or runtime.platform_target() != 'linux-arm64':
-        raise SystemExit('the image build needs a full Git commit and a native Linux ARM64 builder')
+    targets = {"amd64": "linux-x86_64", "arm64": "linux-arm64"}
+    target = os.environ.get("TARGETARCH")
+    if (not re.fullmatch('[0-9a-f]{40}', revision)
+            or target not in targets
+            or os.environ.get("BUILDARCH") != target
+            or runtime.platform_target() != targets[target]):
+        raise SystemExit('the image build needs a full Git commit and a matching native Linux AMD64 or ARM64 builder')
     runtime._build_runtime(RuntimeConfig(root), image_revision=revision)
 
     # Retain the sources and legal materials associated with the shipped binaries.

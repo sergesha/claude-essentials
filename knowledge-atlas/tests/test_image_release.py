@@ -37,14 +37,22 @@ def helper():
     return module
 
 
-def test_release_uses_only_atlas_outputs_and_exact_checkout():
+def assert_native_matrix(job):
+    assert job["runs-on"] == "${{ matrix.runner }}"
+    assert job["strategy"]["matrix"]["include"] == [
+        {"arch": "amd64", "runner": "ubuntu-24.04"},
+        {"arch": "arm64", "runner": "ubuntu-24.04-arm"},
+    ]
+
+
+def test_release_uses_atlas_outputs_and_exact_checkout():
     release = workflow("release-please.yml")
     assert set(release["on"]) == {"push"}
     assert release["on"]["push"]["branches"] == ["main"]
     assert release["permissions"] == {"contents": "read"}
     jobs = release["jobs"]
     outputs = jobs["release-please"]["outputs"]
-    assert set(outputs) == {"atlas_created", "atlas_sha", "atlas_tag", "atlas_version"}
+    assert {"atlas_created", "atlas_sha", "atlas_tag", "atlas_version"} <= outputs.keys()
     for key, name in {
         "atlas_created": "release_created", "atlas_sha": "sha",
         "atlas_tag": "tag_name", "atlas_version": "version",
@@ -54,7 +62,7 @@ def test_release_uses_only_atlas_outputs_and_exact_checkout():
     assert publish["needs"] == "release-please"
     assert "needs.release-please.outputs.atlas_created == 'true'" in publish["if"]
     assert publish["permissions"] == {"contents": "read", "packages": "write"}
-    assert publish["runs-on"] == "ubuntu-24.04-arm"
+    assert_native_matrix(publish)
     assert "atlas_version" in publish["concurrency"]["group"]
     assert publish["concurrency"]["cancel-in-progress"] == "false"
     assert publish["steps"][0]["with"] == {
@@ -79,7 +87,7 @@ def test_pr_scans_candidate_without_push_permissions():
     } <= set(checks["on"]["pull_request"]["paths"])
     job = checks["jobs"]["atlas-image"]
     assert job["if"] == "github.event_name == 'pull_request'"
-    assert job["runs-on"] == "ubuntu-24.04-arm"
+    assert_native_matrix(job)
     assert not job.get("permissions")
     for step in job["steps"]:
         assert "docker login" not in step.get("run", "")
@@ -88,7 +96,7 @@ def test_pr_scans_candidate_without_push_permissions():
         steps = workflow(name)["jobs"]["atlas-image"]["steps"]
         gate = next(step for step in steps if step.get("uses") == "./.github/actions/plugin-image-security")
         assert gate["with"]["producer"] == "knowledge-atlas"
-        assert gate["with"]["platform"] == "linux/arm64"
+        assert gate["with"]["platform"] == "${{ env.ATLAS_PLATFORM }}"
         assert gate["with"]["image"] == "${{ steps.build.outputs.image }}"
         assert gate["with"]["out"] == "${{ runner.temp }}/atlas-security"
         assert "continue-on-error" not in gate
@@ -97,17 +105,28 @@ def test_pr_scans_candidate_without_push_permissions():
 def test_native_job_qualifies_public_digest_separately():
     release = workflow("release-please.yml")
     job = release["jobs"]["atlas-verify"]
-    assert "atlas-image" in job["needs"]
-    assert job["runs-on"] == "ubuntu-24.04-arm"
+    index = release["jobs"]["atlas-index"]
+    assert "atlas-image" in index["needs"]
+    assert "atlas-index" in job["needs"]
+    assert_native_matrix(job)
     assert job.get("permissions", {"contents": "read"}) == {"contents": "read"}
     steps = "\n".join(step.get("run", "") for step in job["steps"])
     assert "verify-release-image.py" in steps
-    assert "needs.atlas-image.outputs.digest" in json.dumps(job)
+    assert "needs.atlas-index.outputs.digest" in json.dumps(job)
+    assert 'verify-release-image.py --platform "$ATLAS_PLATFORM" --image "$ATLAS_IMAGE"' in steps
+    assert '--image "ghcr.io/sergesha/knowledge-atlas@$child"' in steps
     assert "uv run --no-sync pytest -q tests/integration/test_multi_project_runtime.py" in steps
     assert "--runtime-config" in steps and "--evidence-dir" in steps
     assert "docker login" not in steps
     compose = yaml.load((PACKAGE / "docker/compose.yaml").read_text(), Loader=yaml.BaseLoader)
-    assert compose["services"]["atlas"]["image"].startswith(f"{REGISTRY}:{VERSION}")
+    atlas = compose["services"]["atlas"]
+    assert atlas["image"].startswith(f"{REGISTRY}:{VERSION}")
+    assert "platform" not in atlas
+    assert "x-release-please-version" in (PACKAGE / "docker/compose.yaml").read_text()
+    release_config = json.loads((PACKAGE.parent / "release-please-config.json").read_text())
+    assert {"type": "generic", "path": "docker/compose.yaml"} in release_config["packages"]["knowledge-atlas"]["extra-files"]
+    assert 'compose=(docker compose -f knowledge-atlas/docker/compose.yaml)' in steps
+    assert 'env -u ATLAS_IMAGE_DIGEST "${compose[@]}" pull atlas' in steps
 
 
 @pytest.mark.parametrize(("filename", "job"), [
@@ -225,9 +244,10 @@ def test_publisher_checks_again_and_verifies_before_the_only_push():
         ("", None),
     ],
 )
-def test_public_image_runs_anonymous_pull_and_authenticated_handshake(helper, monkeypatch, capsys, change, message):
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+def test_public_image_runs_anonymous_pull_and_authenticated_handshake(helper, monkeypatch, capsys, change, message, arch):
     options = {
-        "Id": ID, "Os": "linux", "Architecture": "arm64", "RepoDigests": [IMAGE],
+        "Id": ID, "Os": "linux", "Architecture": arch, "RepoDigests": [IMAGE],
         "Config": {"Labels": {
             "org.opencontainers.image.source": "https://github.com/sergesha/claude-essentials",
             "org.opencontainers.image.version": VERSION,
@@ -239,7 +259,7 @@ def test_public_image_runs_anonymous_pull_and_authenticated_handshake(helper, mo
     if change == "digest":
         options["RepoDigests"] = [f"{REGISTRY}@{ID}"]
     if change == "platform":
-        options["Architecture"] = "amd64"
+        options["Architecture"] = "amd64" if arch == "arm64" else "arm64"
     calls = []
 
     def command(argv, **kwargs):
@@ -259,9 +279,10 @@ def test_public_image_runs_anonymous_pull_and_authenticated_handshake(helper, mo
         return subprocess.CompletedProcess(argv, 0, json.dumps(result), "")
 
     monkeypatch.setattr(helper.subprocess, "run", command)
-    outcome = helper.main(["--image", IMAGE, "--version", VERSION, "--revision", REVISION])
+    platform = f"linux/{arch}"
+    outcome = helper.main(["--image", IMAGE, "--version", VERSION, "--revision", REVISION, "--platform", platform])
     captured = capsys.readouterr()
-    assert calls[0] == ["pull", "--platform", "linux/arm64", IMAGE]
+    assert calls[0] == ["pull", "--platform", platform, IMAGE]
     if message:
         assert outcome != 0
         assert message in captured.err.lower()
@@ -317,7 +338,7 @@ import sys
 
 tool, *args = sys.argv[1:]
 case = os.environ["ATLAS_TEST_CASE"]
-image = os.environ["ATLAS_REPOSITORY"] + ":" + os.environ["ATLAS_VERSION"]
+image = os.environ["ATLAS_REPOSITORY"] + ":" + os.environ["ATLAS_VERSION"] + "-" + os.environ["ATLAS_ARCH"]
 config = os.environ["IMAGE_ID"]
 digest = os.environ["ATLAS_TEST_DIGEST"]
 published = os.environ["ATLAS_TEST_MANIFEST"]
@@ -374,7 +395,7 @@ elif args[0] == "tag":
     assert args == ["tag", config, image]
 elif args[0] == "push":
     assert args == ["push", image]
-    print(f"{os.environ['ATLAS_VERSION']}: digest: {digest} size: {len(published)}")
+    print(f"{os.environ['ATLAS_VERSION']}-{os.environ['ATLAS_ARCH']}: digest: {digest} size: {len(published)}")
 else:
     raise AssertionError(args)
 """
@@ -423,6 +444,7 @@ def test_publisher_refuses_unsafe_attempts_and_reuses_exact_receipt(tmp_path, ca
         **os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path),
         "GITHUB_OUTPUT": str(output), "ATLAS_REPOSITORY": REGISTRY, "ATLAS_TAG": tag,
         "ATLAS_VERSION": VERSION, "ATLAS_REVISION": REVISION, "IMAGE_ID": ID,
+        "ATLAS_ARCH": "arm64", "ATLAS_PLATFORM": "linux/arm64",
         "ATLAS_TEST_CASE": case, "ATLAS_TEST_DIGEST": digest, "ATLAS_TEST_MANIFEST": published,
         "ATLAS_TEST_REPLACEMENT": replacement, "ATLAS_TEST_REPLACEMENT_DIGEST": replacement_digest,
         "ATLAS_TEST_PYTHON": sys.executable,
@@ -437,7 +459,7 @@ def test_publisher_refuses_unsafe_attempts_and_reuses_exact_receipt(tmp_path, ca
     pushes = [call for call in calls if call.startswith("docker push ")]
     assert len(pushes) == (1 if case in {"publish", "tag-switched"} else 0)
     if case == "missing-child":
-        assert calls == [f"docker buildx imagetools inspect {REGISTRY}:{VERSION} --raw"]
+        assert calls == [f"docker buildx imagetools inspect {REGISTRY}:{VERSION}-arm64 --raw"]
     if case == "tag-switched":
         assert f"docker buildx imagetools inspect {REGISTRY}@{digest} --raw" in calls
         assert digest in result.stderr and replacement_digest in result.stderr
@@ -449,3 +471,66 @@ def test_publisher_refuses_unsafe_attempts_and_reuses_exact_receipt(tmp_path, ca
         assert result.returncode != 0
         assert not (evidence / "publication.json").exists()
         assert not output.read_text()
+
+
+@pytest.mark.parametrize("case", ["publish", "reuse", "missing-receipt", "conflict", "wrong-child", "old-tag"])
+def test_version_index_requires_both_exact_children(tmp_path, monkeypatch, case):
+    path = PACKAGE / "scripts" / "publish-image-index.py"
+    spec = importlib.util.spec_from_file_location("publish_image_index", path)
+    publisher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(publisher)
+
+    children = {
+        arch: {"config_id": f"sha256:{token * 64}", "digest": f"sha256:{digest * 64}"}
+        for arch, token, digest in [("amd64", "1", "3"), ("arm64", "2", "4")]
+    }
+    final_tag = f"{REGISTRY}:{VERSION}"
+    manifests = {}
+    for arch, image in children.items():
+        directory = tmp_path / f"atlas-publication-{arch}-1"
+        directory.mkdir()
+        record = {**image, "version": VERSION, "revision": REVISION,
+                  "tag": f"knowledge-atlas-v{VERSION}", "platform": f"linux/{arch}"}
+        if case != "missing-receipt" or arch != "amd64":
+            (directory / "publication.json").write_text(json.dumps(record))
+        if case == "conflict" and arch == "amd64":
+            conflicting = tmp_path / "atlas-publication-amd64-2"
+            conflicting.mkdir()
+            (conflicting / "publication.json").write_text(json.dumps({**record, "digest": DIGEST}))
+        config_id = ID if case == "wrong-child" and arch == "amd64" else image["config_id"]
+        manifests[f"{final_tag}-{arch}"] = ({"config": {"digest": config_id}}, image["digest"])
+
+    index = ({"manifests": [
+        {"platform": {"os": "linux", "architecture": arch}, "digest": child["digest"]}
+        for arch, child in children.items()
+    ]}, DIGEST)
+    if case == "reuse":
+        manifests[final_tag] = index
+    if case == "old-tag":
+        manifests[final_tag] = ({"config": {"digest": ID}}, DIGEST)
+
+    monkeypatch.setattr(publisher, "manifest", manifests.get)
+    mutations = []
+
+    def create(args, *, check):
+        assert check
+        assert args == [
+            "docker", "buildx", "imagetools", "create", "--tag", final_tag,
+            f"{REGISTRY}@{children['amd64']['digest']}",
+            f"{REGISTRY}@{children['arm64']['digest']}",
+        ]
+        mutations.append(args)
+        manifests[final_tag] = index
+
+    monkeypatch.setattr(publisher.subprocess, "run", create)
+    receipt = tmp_path / "atlas-index.json"
+    if case in {"publish", "reuse"}:
+        publisher.publish(tmp_path, VERSION, REVISION, receipt)
+        assert json.loads(receipt.read_text()) == {
+            "version": VERSION, "revision": REVISION, "digest": DIGEST, "platforms": children,
+        }
+    else:
+        with pytest.raises(ValueError):
+            publisher.publish(tmp_path, VERSION, REVISION, receipt)
+        assert not receipt.exists()
+    assert len(mutations) == (1 if case == "publish" else 0)

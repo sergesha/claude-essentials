@@ -81,7 +81,17 @@ jobs:
 
   atlas-image:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ATLAS_PLATFORM: linux/${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,7 +105,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           df -h "$RUNNER_TEMP"
           free -h
-          docker buildx build --load --platform linux/arm64 --tag atlas-pr-candidate:local \
+          docker buildx build --load --platform "$ATLAS_PLATFORM" --tag atlas-pr-candidate:local \
             --build-arg ATLAS_VERSION="$version" \
             --build-arg ATLAS_REVISION="$GITHUB_SHA" -f knowledge-atlas/docker/Dockerfile knowledge-atlas
           printf 'image=%s\nversion=%s\n' \
@@ -105,11 +115,11 @@ jobs:
           IMAGE_ID: ${{ steps.build.outputs.image }}
           ATLAS_VERSION: ${{ steps.build.outputs.version }}
         run: |
-          python3 knowledge-atlas/scripts/verify-release-image.py --local-id "$IMAGE_ID" \
+          python3 knowledge-atlas/scripts/verify-release-image.py --local-id "$IMAGE_ID" --platform "$ATLAS_PLATFORM" \
             --version "$ATLAS_VERSION" --revision "$GITHUB_SHA"
       - uses: ./.github/actions/plugin-image-security
         with:
           producer: knowledge-atlas
           image: ${{ steps.build.outputs.image }}
-          platform: linux/arm64
+          platform: ${{ env.ATLAS_PLATFORM }}
           out: ${{ runner.temp }}/atlas-security

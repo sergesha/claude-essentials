@@ -1,4 +1,4 @@
-"""Verify the identity and authenticated Atlas status of an ARM64 release image."""
+"""Verify the identity and authenticated Atlas status of an Atlas release image."""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ import tempfile
 
 REGISTRY = "ghcr.io/sergesha/knowledge-atlas"
 SOURCE = "https://github.com/sergesha/claude-essentials"
-PLATFORM = "linux/arm64"
+PLATFORMS = ("linux/amd64", "linux/arm64")
 DIGEST = r"sha256:[0-9a-f]{64}"
 PYTHON = "/opt/knowledge-atlas/.venv/bin/python"
 
@@ -65,7 +65,9 @@ def docker(config, *args, timeout=90):
     return subprocess.run(command, capture_output=True, text=True, check=True, timeout=timeout).stdout
 
 
-def verify(image, version, revision, *, local=False):
+def verify(image, version, revision, *, platform="linux/arm64", local=False):
+    if platform not in PLATFORMS:
+        raise ValueError("unsupported image platform")
     expected_ref = DIGEST if local else re.escape(REGISTRY) + "@" + DIGEST
     if not re.fullmatch(expected_ref, image):
         raise ValueError("expected an immutable Atlas image digest")
@@ -79,28 +81,28 @@ def verify(image, version, revision, *, local=False):
         # An explicit empty entry also prevents native credential-store discovery.
         (config / "config.json").write_text(json.dumps({"auths": {"ghcr.io": {}}}))
         if not local:
-            docker(config, "pull", "--platform", PLATFORM, image, timeout=300)
+            docker(config, "pull", "--platform", platform, image, timeout=300)
         metadata, = json.loads(docker(config, "image", "inspect", image))
         config_id = metadata["Id"]
         if not re.fullmatch(DIGEST, config_id) or (local and image != config_id):
             raise ValueError("image config digest mismatch")
         if not local and image not in (metadata.get("RepoDigests") or ()):
             raise ValueError("registry image digest mismatch")
-        if f"{metadata['Os']}/{metadata['Architecture']}" != PLATFORM:
+        if f"{metadata['Os']}/{metadata['Architecture']}" != platform:
             raise ValueError("image platform mismatch")
         labels = metadata["Config"]["Labels"]
         for key, value in {"source": SOURCE, "version": version, "revision": revision}.items():
             if labels.get(f"org.opencontainers.image.{key}") != value:
                 raise ValueError(f"OCI {key} label mismatch")
         handshake = json.loads(docker(
-            config, "run", "--rm", "--pull=never", "--platform", PLATFORM,
+            config, "run", "--rm", "--pull=never", "--platform", platform,
             "--network", "none", "--entrypoint", PYTHON, image, "-c", HANDSHAKE,
         ))
         if handshake.get("application_version") != version:
             raise ValueError("authenticated application version mismatch")
         return {
             "image": image, "config_id": config_id, "version": version,
-            "revision": revision, "platform": PLATFORM,
+            "revision": revision, "platform": platform,
         }
 
 
@@ -109,11 +111,13 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--image", help="Anonymous GHCR reference pinned by its manifest digest")
     selection.add_argument("--local-id", help="Local scanned candidate selected by its config ID")
+    parser.add_argument("--platform", choices=PLATFORMS, default="linux/arm64")
     parser.add_argument("--version", required=True)
     parser.add_argument("--revision", required=True)
     args = parser.parse_args(argv)
     try:
-        result = verify(args.image or args.local_id, args.version, args.revision, local=args.local_id is not None)
+        result = verify(args.image or args.local_id, args.version, args.revision,
+                        platform=args.platform, local=args.local_id is not None)
     except subprocess.CalledProcessError as error:
         print(f"Atlas image verification failed: {(error.stderr or str(error)).strip()}", file=sys.stderr)
         return 1

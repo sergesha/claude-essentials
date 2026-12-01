@@ -1,9 +1,10 @@
 # Docker installation
 
-The release target is Linux ARM64 on a native ARM64 Docker host. Image delivery
-requires a published, anonymously verified digest for the selected Atlas release.
-The 0.4.0 public image passed anonymous pull and native pipeline qualification.
-Use its [recorded digest](../docs/verification.md#atlas-040-public-delivery).
+Image delivery requires a published, anonymously verified digest for the
+selected Atlas release and host architecture. The 0.4.0 image is Linux ARM64.
+For a release with a verified multi-platform index, Docker selects the
+matching Linux AMD64 or ARM64 image on the native host. See the [verification
+record](../docs/verification.md#atlas-040-public-delivery) for published digests.
 
 ## Pull the release image
 
@@ -13,21 +14,29 @@ Choose one project name for this service, its data and its provider login state.
 ```sh
 atlas_compose_file="$PWD/knowledge-atlas/docker/compose.yaml"
 atlas_compose() { docker compose -p atlas -f "$atlas_compose_file" "$@"; }
-export ATLAS_IMAGE_DIGEST='sha256:b8e5f1d2e7c02ffa2a22ce7f5812642f681af3a97385c9e3d32177e60d0b5653'
+export DOCKER_DEFAULT_PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
 atlas_compose pull atlas
+atlas_image="$(atlas_compose config --images)"
+test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$atlas_image")" = "$DOCKER_DEFAULT_PLATFORM" ||
+  { echo "Atlas image architecture does not match the Docker host" >&2; exit 1; }
 atlas_compose run --rm --no-deps atlas prepare
 ```
 
 Compose defaults to the versioned public GHCR tag. With the release digest set,
-Docker verifies the content digest on pull. Keep the digest in this deployment's
-environment. If the tag, digest or architecture is unavailable, the pull fails.
-Choose the explicit build below on native ARM64 or use the [native installation](../docs/installation.md).
+Docker verifies the content digest on pull. Set `ATLAS_IMAGE_DIGEST` to the
+verified index digest or the child digest for your host architecture, and keep it
+in this deployment's environment. If the tag, digest or architecture is
+unavailable, the pull fails. The platform setting uses the Docker daemon's
+native architecture and rejects a pin for a different platform. Choose the
+explicit build below on a supported native
+Linux host or use the [native installation](../docs/installation.md).
 Installing the plugin prepares its MCP Python dependencies on first use. Image
 acquisition, container startup and MCP attachment are separate operator actions.
 
 ## Explicit local build
 
-Use the same Dockerfile as the release job. Select the matching source commit
+Use the same Dockerfile as the release job on a native Linux AMD64 or ARM64
+Docker host with a matching source release. Select the matching source commit
 and build its committed files from a clean snapshot. From the repository root:
 
 ```sh
