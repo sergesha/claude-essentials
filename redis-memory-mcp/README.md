@@ -27,7 +27,8 @@ git clone --filter=blob:none --sparse https://github.com/sergesha/claude-essenti
 cd claude-essentials && git sparse-checkout set redis-memory-mcp
 cd redis-memory-mcp
 
-# 2. Pull release images and start infrastructure
+# 2. Pull release images for the Docker engine's native architecture
+export DOCKER_DEFAULT_PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
 docker compose pull
 docker compose up -d --no-build --wait redis embeddings
 
@@ -119,6 +120,20 @@ the process environment. Do not paste a password into shell history, plugin
 manifests, command arguments, issue reports or logs. Redis ACLs, namespace
 prefixes and embedding configuration are unchanged by this integration.
 
+### Optional MCP process reuse
+
+On a release that supports it, set `REDIS_MEMORY_MCP_REUSE_PROCESS=1` before
+launching Codex or select `reuse_process=1` in the Claude Code plugin
+configuration. Compatible sessions share one MCP server, with an independent
+stdio connection for each session. The default `0` keeps one MCP container
+per stdio connection. Backend ownership still depends on `REDIS_MEMORY_MCP_MODE`.
+
+Reuse is local to the same launcher account and cache, Docker context, image,
+backend URLs and credentials, network and socket settings, namespace, index and
+embedding profile. The MCP socket stays inside the container. The launcher
+keeps the existing backend socket mounts and Redis ACLs. Once the last
+connection closes, the service exits after five idle minutes.
+
 ### Upgrade (both clients)
 
 Follow the shared [plugin update procedure](../docs/plugin-updates.md) for
@@ -131,6 +146,11 @@ latest `redis-memory-mcp-v*` release unless `REDIS_MEMORY_MCP_REF` is pinned;
 a pinned backend remains pinned independently of the plugin version.
 
 ### 0.12.0 prebuilt Docker images
+
+The launcher selects the Docker or Podman host architecture for the MCP server,
+Redis Stack and embeddings. If a local tag points to the other architecture,
+the launcher pulls the native image before starting containers. The existing
+Redis data mount stays in use.
 
 Release images are public and support **linux/amd64** and **linux/arm64**:
 

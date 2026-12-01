@@ -16,6 +16,12 @@
       "description": "\"dedicated\" (ensure the shared local Redis+Gemma backend is running) or \"shared\" (connect to a backend already running elsewhere)",
       "default": "dedicated"
     },
+    "reuse_process": {
+      "type": "string",
+      "title": "Reuse MCP process",
+      "description": "Set to 1 to share a local MCP process between identical launch configurations (default 0).",
+      "default": "0"
+    },
     "redis_url": {
       "type": "string",
       "title": "Redis URL",

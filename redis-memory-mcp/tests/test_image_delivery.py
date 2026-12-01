@@ -48,6 +48,14 @@ class ImageDeliveryTests(unittest.TestCase):
                 registry.assert_not_called()
             self.assertFalse(any('push' in call for call in calls))
 
+    def test_release_compose_uses_the_docker_hosts_architecture(self):
+        import yaml
+
+        services = yaml.safe_load((ROOT / 'docker-compose.yaml').read_text())['services']
+        for name in ('redis', 'embeddings', 'redis-memory-mcp'):
+            with self.subTest(service=name):
+                self.assertNotIn('platform', services[name])
+
     def test_publisher_waits_for_all_candidates(self):
         # Parse workflow structure when PyYAML is available in the CI test environment.
         import yaml

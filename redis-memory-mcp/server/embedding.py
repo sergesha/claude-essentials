@@ -1,8 +1,10 @@
 """Pinned EmbeddingGemma Q4 profile. A changed input budget is a different index profile."""
 from dataclasses import dataclass, asdict
+from functools import lru_cache
 import hashlib
 import json
 import os
+from threading import RLock
 
 MODEL = 'onnx-community/embeddinggemma-300m-ONNX'
 REVISION = '5090578d9565bb06545b4552f76e6bc2c93e4a66'
@@ -47,6 +49,28 @@ class Profile:
     def json(self):
         return json.dumps(asdict(self), sort_keys=True, separators=(',', ':'))
 
+# A tokenizer is expensive to parse. Chunking also configures it, so serialize
+# parsing and use across the worker threads of one MCP process.
+_TOKENIZER_LOCK = RLock()
+
+
+@lru_cache(maxsize=1)
+def _load_tokenizer(filename):
+    from pathlib import Path
+    from tokenizers import Tokenizer
+
+    if not filename:
+        from huggingface_hub import hf_hub_download
+        filename = hf_hub_download(MODEL, 'tokenizer.json', revision=REVISION)
+    data = Path(filename).read_bytes()
+    if hashlib.sha256(data).hexdigest() != TOKENIZER_SHA256:
+        raise ValueError('Tokenizer does not match the embedding profile')
+    tokenizer = Tokenizer.from_str(data.decode())
+    tokenizer.no_truncation()
+    tokenizer.no_padding()
+    return tokenizer
+
+
 class Embedder:
     def __init__(self, profile, url, socket='', *, client=None):
         import httpx
@@ -60,18 +84,8 @@ class Embedder:
 
     def tokenizer(self):
         if self._tokenizer is None:
-            from pathlib import Path
-            from tokenizers import Tokenizer
-            filename = os.getenv('EMBED_TOKENIZER_PATH')
-            if not filename:
-                from huggingface_hub import hf_hub_download
-                filename = hf_hub_download(MODEL, 'tokenizer.json', revision=REVISION)
-            data = Path(filename).read_bytes()
-            if hashlib.sha256(data).hexdigest() != TOKENIZER_SHA256:
-                raise ValueError('Tokenizer does not match the embedding profile')
-            self._tokenizer = Tokenizer.from_str(data.decode())
-            self._tokenizer.no_truncation()
-            self._tokenizer.no_padding()
+            with _TOKENIZER_LOCK:
+                self._tokenizer = _load_tokenizer(os.getenv('EMBED_TOKENIZER_PATH'))
         return self._tokenizer
 
     async def embed(self, texts):
@@ -106,16 +120,25 @@ class Embedder:
     async def record(self, text, label='', code=''):
         import asyncio
         from chunking import split
-        tokenizer = await asyncio.to_thread(self.tokenizer)
         source = text + '\n' + code if code else text
-        chunks = split(source, label, tokenizer, self.profile.chunk_tokens, max_chunks=self.profile.max_chunks)
-        return await self.embed([chunk.input for chunk in chunks])
+
+        def inputs():
+            with _TOKENIZER_LOCK:
+                chunks = split(source, label, self.tokenizer(), self.profile.chunk_tokens,
+                               max_chunks=self.profile.max_chunks)
+                return [chunk.input for chunk in chunks]
+
+        return await self.embed(await asyncio.to_thread(inputs))
 
     async def query(self, text):
         import asyncio
-        tokenizer = await asyncio.to_thread(self.tokenizer)
         text = 'task: search result | query: ' + text
-        if len(tokenizer.encode(text).ids) > 2048:
+
+        def count_tokens():
+            with _TOKENIZER_LOCK:
+                return len(self.tokenizer().encode(text).ids)
+
+        if await asyncio.to_thread(count_tokens) > 2048:
             raise ValueError('Search query exceeds 2048 tokens; shorten the query')
         return (await self.embed([text]))[0]
 
