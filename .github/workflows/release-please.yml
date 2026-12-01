@@ -32,21 +32,28 @@ jobs:
   atlas-image:
     needs: release-please
     if: needs.release-please.outputs.atlas_created == 'true'
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
     concurrency:
-      group: knowledge-atlas-image-${{ needs.release-please.outputs.atlas_version }}
+      group: knowledge-atlas-image-${{ needs.release-please.outputs.atlas_version }}-${{ matrix.arch }}
       cancel-in-progress: false
     env:
       ATLAS_REPOSITORY: ghcr.io/sergesha/knowledge-atlas
       ATLAS_REVISION: ${{ needs.release-please.outputs.atlas_sha }}
       ATLAS_TAG: ${{ needs.release-please.outputs.atlas_tag }}
       ATLAS_VERSION: ${{ needs.release-please.outputs.atlas_version }}
-    outputs:
-      digest: ${{ steps.existing.outputs.digest || steps.publish.outputs.digest }}
-      config_id: ${{ steps.existing.outputs.config_id || steps.publish.outputs.config_id }}
+      ATLAS_ARCH: ${{ matrix.arch }}
+      ATLAS_PLATFORM: linux/${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,7 +75,7 @@ jobs:
         if: github.run_attempt > 1
         uses: actions/download-artifact@v4
         with:
-          pattern: atlas-publication-*
+          pattern: atlas-publication-${{ matrix.arch }}-*
           path: ${{ runner.temp }}/atlas-prior-publication
       - name: Authenticate the publisher to GHCR
         env:
@@ -84,7 +91,7 @@ jobs:
           set -euo pipefail
           export DOCKER_CONFIG="$RUNNER_TEMP/atlas-registry"
           evidence="$RUNNER_TEMP/atlas-publication"
-          image="$ATLAS_REPOSITORY:$ATLAS_VERSION"
+          image="$ATLAS_REPOSITORY:$ATLAS_VERSION-$ATLAS_ARCH"
           # Raw inspection reads only the authenticated version's top-level manifest.
           if ! docker buildx imagetools inspect "$image" --raw > "$evidence/existing.json" 2> "$evidence/lookup.log"; then
             cat "$evidence/lookup.log" >&2
@@ -98,17 +105,17 @@ jobs:
           config_id="$(jq -er '.config.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$evidence/existing.json")"
           printf 'digest=%s\nconfig_id=%s\n' "$digest" "$config_id" > "$evidence/existing-identity.txt"
           docker buildx imagetools inspect "$image" --format '{{json .Image}}' > "$evidence/existing-config.json"
-          jq -e --arg version "$ATLAS_VERSION" --arg revision "$ATLAS_REVISION" '
-            .os == "linux" and .architecture == "arm64"
+          jq -e --arg version "$ATLAS_VERSION" --arg revision "$ATLAS_REVISION" --arg arch "$ATLAS_ARCH" '
+            .os == "linux" and .architecture == $arch
             and .config.Labels["org.opencontainers.image.source"] == "https://github.com/sergesha/claude-essentials"
             and .config.Labels["org.opencontainers.image.version"] == $version
             and .config.Labels["org.opencontainers.image.revision"] == $revision
           ' "$evidence/existing-config.json" > "$evidence/existing-labels-match.txt"
           for receipt in "$RUNNER_TEMP"/atlas-prior-publication/*/publication.json; do
             if test -f "$receipt" && jq -e --arg digest "$digest" --arg id "$config_id" \
-                --arg version "$ATLAS_VERSION" --arg revision "$ATLAS_REVISION" --arg tag "$ATLAS_TAG" '
+                --arg version "$ATLAS_VERSION" --arg revision "$ATLAS_REVISION" --arg tag "$ATLAS_TAG" --arg platform "$ATLAS_PLATFORM" '
                   .digest == $digest and .config_id == $id and .version == $version
-                  and .revision == $revision and .tag == $tag and .platform == "linux/arm64"
+                  and .revision == $revision and .tag == $tag and .platform == $platform
                 ' "$receipt" >/dev/null; then
               cp "$receipt" "$evidence/publication.json"
               printf 'digest=%s\nconfig_id=%s\n' "$digest" "$config_id" >> "$GITHUB_OUTPUT"
@@ -124,7 +131,7 @@ jobs:
           set -euo pipefail
           df -h "$RUNNER_TEMP"
           free -h
-          docker buildx build --load --platform linux/arm64 --tag atlas-release-candidate:local \
+          docker buildx build --load --platform "$ATLAS_PLATFORM" --tag atlas-release-candidate:local \
             --build-arg ATLAS_VERSION="$ATLAS_VERSION" \
             --build-arg ATLAS_REVISION="$ATLAS_REVISION" -f knowledge-atlas/docker/Dockerfile knowledge-atlas
           printf 'image=%s\n' "$(docker image inspect --format '{{.Id}}' atlas-release-candidate:local)" >> "$GITHUB_OUTPUT"
@@ -134,13 +141,13 @@ jobs:
           IMAGE_ID: ${{ steps.build.outputs.image }}
         run: |
           python3 knowledge-atlas/scripts/verify-release-image.py --local-id "$IMAGE_ID" \
-            --version "$ATLAS_VERSION" --revision "$ATLAS_REVISION"
+            --version "$ATLAS_VERSION" --revision "$ATLAS_REVISION" --platform "$ATLAS_PLATFORM"
       - uses: ./.github/actions/plugin-image-security
         if: steps.existing.outputs.digest == ''
         with:
           producer: knowledge-atlas
           image: ${{ steps.build.outputs.image }}
-          platform: linux/arm64
+          platform: ${{ env.ATLAS_PLATFORM }}
           out: ${{ runner.temp }}/atlas-security
           revision: ${{ needs.release-please.outputs.atlas_sha }}
       - name: Publish verified Atlas image
@@ -152,7 +159,7 @@ jobs:
           set -euo pipefail
           export DOCKER_CONFIG="$RUNNER_TEMP/atlas-registry"
           evidence="$RUNNER_TEMP/atlas-publication"
-          image="$ATLAS_REPOSITORY:$ATLAS_VERSION"
+          image="$ATLAS_REPOSITORY:$ATLAS_VERSION-$ATLAS_ARCH"
           if docker buildx imagetools inspect "$image" --raw > "$evidence/pre-push.json" 2> "$evidence/pre-push.log"; then
             echo "Atlas version appeared during the build. Publication stopped." >&2
             exit 1
@@ -163,9 +170,9 @@ jobs:
           fi
           docker tag "$IMAGE_ID" "$image"
           GITHUB_SHA="$(git rev-parse HEAD)" python3 tools/image_security/gate.py verify \
-            --image "$image" --platform linux/arm64 --revision "$ATLAS_REVISION" --out "$RUNNER_TEMP/atlas-security"
+            --image "$image" --platform "$ATLAS_PLATFORM" --revision "$ATLAS_REVISION" --out "$RUNNER_TEMP/atlas-security"
           docker push "$image" | tee "$evidence/push.log"
-          digest="$(awk -v tag="$ATLAS_VERSION:" '$1 == tag && $2 == "digest:" && $4 == "size:" && NF == 5 {print $3}' "$evidence/push.log")"
+          digest="$(awk -v tag="$ATLAS_VERSION-$ATLAS_ARCH:" '$1 == tag && $2 == "digest:" && $4 == "size:" && NF == 5 {print $3}' "$evidence/push.log")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           docker buildx imagetools inspect "$ATLAS_REPOSITORY@$digest" --raw > "$evidence/manifest.json"
           manifest_digest="sha256:$(sha256sum < "$evidence/manifest.json" | cut -d ' ' -f 1)"
@@ -180,8 +187,8 @@ jobs:
             exit 1
           fi
           jq -n --arg digest "$digest" --arg id "$config_id" \
-            --arg version "$ATLAS_VERSION" --arg revision "$ATLAS_REVISION" --arg tag "$ATLAS_TAG" \
-            '{digest: $digest, config_id: $id, version: $version, revision: $revision, tag: $tag, platform: "linux/arm64"}' \
+            --arg version "$ATLAS_VERSION" --arg revision "$ATLAS_REVISION" --arg tag "$ATLAS_TAG" --arg platform "$ATLAS_PLATFORM" \
+            '{digest: $digest, config_id: $id, version: $version, revision: $revision, tag: $tag, platform: $platform}' \
             > "$evidence/publication.json"
           printf 'digest=%s\nconfig_id=%s\n' "$digest" "$config_id" >> "$GITHUB_OUTPUT"
       - name: Collect pre-push verification results
@@ -197,16 +204,70 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: atlas-publication-${{ github.run_attempt }}
+          name: atlas-publication-${{ matrix.arch }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/atlas-publication/
           if-no-files-found: error
 
-  atlas-verify:
+  atlas-index:
     needs: [release-please, atlas-image]
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: knowledge-atlas-index-${{ needs.release-please.outputs.atlas_version }}
+      cancel-in-progress: false
     env:
-      ATLAS_IMAGE: ghcr.io/sergesha/knowledge-atlas@${{ needs.atlas-image.outputs.digest }}
-      ATLAS_CONFIG_ID: ${{ needs.atlas-image.outputs.config_id }}
+      ATLAS_REVISION: ${{ needs.release-please.outputs.atlas_sha }}
+      ATLAS_VERSION: ${{ needs.release-please.outputs.atlas_version }}
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+      receipt_artifact: ${{ steps.index.outputs.receipt_artifact }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.atlas_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: atlas-publication-*
+          path: ${{ runner.temp }}/atlas-children
+      - name: Publish the index for the two verified platform digests
+        id: index
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/atlas-index-registry"
+          install -d -m 0700 "$DOCKER_CONFIG"
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          python3 knowledge-atlas/scripts/publish-image-index.py \
+            --receipts "$RUNNER_TEMP/atlas-children" --version "$ATLAS_VERSION" \
+            --revision "$ATLAS_REVISION" --output "$RUNNER_TEMP/atlas-index.json"
+          echo "digest=$(jq -er .digest "$RUNNER_TEMP/atlas-index.json")" >> "$GITHUB_OUTPUT"
+          echo "receipt_artifact=atlas-index-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Retain release index and platform identities
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlas-index-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/atlas-index.json
+          if-no-files-found: error
+
+  atlas-verify:
+    needs: [release-please, atlas-index]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ATLAS_IMAGE: ghcr.io/sergesha/knowledge-atlas@${{ needs.atlas-index.outputs.digest }}
+      ATLAS_PLATFORM: linux/${{ matrix.arch }}
+      ATLAS_ARCH: ${{ matrix.arch }}
       ATLAS_REVISION: ${{ needs.release-please.outputs.atlas_sha }}
       ATLAS_VERSION: ${{ needs.release-please.outputs.atlas_version }}
     steps:
@@ -215,13 +276,39 @@ jobs:
           ref: ${{ needs.release-please.outputs.atlas_sha }}
           persist-credentials: false
       - uses: ./.github/actions/plugin-image-security/setup-docker
-      - name: Anonymous pull and authenticated application handshake
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.atlas-index.outputs.receipt_artifact }}
+          path: ${{ runner.temp }}/atlas-index
+      - name: Anonymous index and child pulls with authenticated application handshake
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/atlas-delivery"
-          python3 knowledge-atlas/scripts/verify-release-image.py --image "$ATLAS_IMAGE" \
+          receipt="$RUNNER_TEMP/atlas-index/atlas-index.json"
+          test "ghcr.io/sergesha/knowledge-atlas@$(jq -er .digest "$receipt")" = "$ATLAS_IMAGE"
+          child="$(jq -er --arg arch "$ATLAS_ARCH" '.platforms[$arch].digest' "$receipt")"
+          ATLAS_CONFIG_ID="$(jq -er --arg arch "$ATLAS_ARCH" '.platforms[$arch].config_id' "$receipt")"
+          python3 knowledge-atlas/scripts/verify-release-image.py --platform "$ATLAS_PLATFORM" --image "$ATLAS_IMAGE" \
             --version "$ATLAS_VERSION" --revision "$ATLAS_REVISION" | tee "$RUNNER_TEMP/atlas-delivery/identity.json"
           jq -e --arg id "$ATLAS_CONFIG_ID" '.config_id == $id' "$RUNNER_TEMP/atlas-delivery/identity.json" >/dev/null
+          python3 knowledge-atlas/scripts/verify-release-image.py --platform "$ATLAS_PLATFORM" \
+            --image "ghcr.io/sergesha/knowledge-atlas@$child" --version "$ATLAS_VERSION" \
+            --revision "$ATLAS_REVISION" | tee "$RUNNER_TEMP/atlas-delivery/child-identity.json"
+          jq -e --arg id "$ATLAS_CONFIG_ID" '.config_id == $id' "$RUNNER_TEMP/atlas-delivery/child-identity.json" >/dev/null
+      - name: Qualify the default Compose pull anonymously
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/atlas-anonymous-compose"
+          install -d -m 0700 "$DOCKER_CONFIG"
+          printf '{"auths":{"ghcr.io":{}}}\n' > "$DOCKER_CONFIG/config.json"
+          export DOCKER_DEFAULT_PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
+          test "$DOCKER_DEFAULT_PLATFORM" = "$ATLAS_PLATFORM"
+          compose=(docker compose -f knowledge-atlas/docker/compose.yaml)
+          tag="$(env -u ATLAS_IMAGE_DIGEST "${compose[@]}" config --images)"
+          test "$tag" = "ghcr.io/sergesha/knowledge-atlas:$ATLAS_VERSION"
+          env -u ATLAS_IMAGE_DIGEST "${compose[@]}" pull atlas
+          expected="$(jq -er --arg arch "$ATLAS_ARCH" '.platforms[$arch].config_id' "$RUNNER_TEMP/atlas-index/atlas-index.json")"
+          test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag")" = "$expected $ATLAS_PLATFORM"
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
@@ -250,7 +337,7 @@ jobs:
           volume="atlas-runtime-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           docker volume create "$volume" >/dev/null
           trap 'docker volume rm "$volume" >/dev/null' EXIT
-          docker run --rm -i --pull=never --platform linux/arm64 --mount "type=volume,src=$volume,dst=/runtime" \
+          docker run --rm -i --pull=never --platform "$ATLAS_PLATFORM" --mount "type=volume,src=$volume,dst=/runtime" \
             --entrypoint /opt/knowledge-atlas/.venv/bin/python "$ATLAS_IMAGE" - <<'PY' 2>&1 | tee "$output/prepare.log"
           import json
           import os
@@ -269,7 +356,7 @@ jobs:
                   check=True, env={**os.environ, "ATLAS_DATA_ROOT": data},
               )
           PY
-          docker run --rm -i --init --pull=never --platform linux/arm64 --network none \
+          docker run --rm -i --init --pull=never --platform "$ATLAS_PLATFORM" --network none \
             --mount "type=volume,src=$volume,dst=/runtime" \
             --mount "type=bind,src=$PWD/tests,dst=/opt/knowledge-atlas/tests,readonly" \
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
@@ -288,7 +375,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: atlas-delivery-${{ github.run_attempt }}
+          name: atlas-delivery-${{ matrix.arch }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/atlas-delivery/
           if-no-files-found: error
 

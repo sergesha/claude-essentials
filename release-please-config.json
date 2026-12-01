@@ -91,6 +91,10 @@
           "path": "scripts/launch.sh"
         },
         {
+          "type": "generic",
+          "path": "docker/compose.yaml"
+        },
+        {
           "type": "toml",
           "path": "uv.lock",
           "jsonpath": "$.package[?(@.name.value=='knowledge-atlas')].version"

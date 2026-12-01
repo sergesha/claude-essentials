@@ -29,6 +29,8 @@ COPY docker ./docker
 RUN uv sync --locked --no-dev --python 3.12.16
 ARG ATLAS_REVISION
 ARG ATLAS_VERSION
+ARG BUILDARCH
+ARG TARGETARCH
 RUN .venv/bin/python -c "from importlib.metadata import version; from knowledge_atlas import __version__; import os; assert os.environ['ATLAS_VERSION'] == __version__ == version('knowledge-atlas')" && \
     .venv/bin/python docker/build-seed.py && chmod -R go-w,a+rX /opt/atlas-seed /opt/atlas-distribution /opt/uv/python
 
