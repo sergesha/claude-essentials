@@ -12,12 +12,13 @@ import sys
 import pytest
 import yaml
 
+from knowledge_atlas import __version__ as VERSION
+
 
 PACKAGE = Path(__file__).resolve().parents[1]
 WORKFLOWS = PACKAGE.parent / ".github" / "workflows"
 REGISTRY = "ghcr.io/sergesha/knowledge-atlas"
 REVISION = "a" * 40
-VERSION = "0.4.0"
 DIGEST = "sha256:" + "b" * 64
 IMAGE = f"{REGISTRY}@{DIGEST}"
 ID = "sha256:" + "c" * 64
@@ -120,7 +121,7 @@ def test_native_job_qualifies_public_digest_separately():
     assert "docker login" not in steps
     compose = yaml.load((PACKAGE / "docker/compose.yaml").read_text(), Loader=yaml.BaseLoader)
     atlas = compose["services"]["atlas"]
-    assert atlas["image"].startswith(f"{REGISTRY}:{VERSION}")
+    assert atlas["image"] == f"{REGISTRY}:{VERSION}" + "${ATLAS_IMAGE_DIGEST:+@${ATLAS_IMAGE_DIGEST}}"
     assert "platform" not in atlas
     assert "x-release-please-version" in (PACKAGE / "docker/compose.yaml").read_text()
     release_config = json.loads((PACKAGE.parent / "release-please-config.json").read_text())

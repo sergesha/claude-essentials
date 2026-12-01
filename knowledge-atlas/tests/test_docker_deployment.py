@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import pytest
+from knowledge_atlas import __version__ as PACKAGE_VERSION
+
 PACKAGE = Path(__file__).resolve().parents[1]
 
 def deployment():
@@ -477,14 +479,14 @@ def compose_service(*files):
         command.extend(['-f', str(PACKAGE / 'docker' / file)])
     result = subprocess.run([*command, 'config', '--format', 'json'], check=True,
                             env={**os.environ, 'ATLAS_REVISION': '1' * 40,
-                                 'ATLAS_VERSION': '0.4.0', 'ATLAS_IMAGE_DIGEST': ''},
+                                 'ATLAS_VERSION': PACKAGE_VERSION, 'ATLAS_IMAGE_DIGEST': ''},
                             capture_output=True, text=True)
     return json.loads(result.stdout)['services']['atlas']
 
 
 def test_default_compose_pulls_only():
     service = compose_service('compose.yaml')
-    assert service['image'] == 'ghcr.io/sergesha/knowledge-atlas:0.4.0'
+    assert service['image'] == f'ghcr.io/sergesha/knowledge-atlas:{PACKAGE_VERSION}'
     assert 'build' not in service
     assert {v['target'] for v in service['volumes']} == {'/runtime', '/data', '/auth'}
 
