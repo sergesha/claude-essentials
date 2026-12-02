@@ -5,6 +5,8 @@ services:
     environment:
       KNOWLEDGE_ATLAS_CONFIG: /data/service-config.json
       KNOWLEDGE_ATLAS_GRAPH_KEY_FILE: /data/graph/admin.key
+      ATLAS_CODEX_VERSION: ${ATLAS_CODEX_VERSION:-latest}
+      ATLAS_CLAUDE_VERSION: ${ATLAS_CLAUDE_VERSION:-latest}
     volumes:
       - runtime:/runtime
       - data:/data

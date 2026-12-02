@@ -49,6 +49,7 @@ LABEL org.opencontainers.image.source="https://github.com/sergesha/claude-essent
       org.opencontainers.image.revision="$ATLAS_REVISION" \
       org.opencontainers.image.version="$ATLAS_VERSION"
 ENV HOME=/auth PYTHONPATH=/opt/knowledge-atlas/src KNOWLEDGE_ATLAS_CONFIG=/data/service-config.json \
+    DISABLE_AUTOUPDATER=1 \
     PATH="/runtime/providers/codex/node_modules/.bin:/runtime/providers/claude/node_modules/.bin:${PATH}"
 USER ubuntu
 RUN --mount=type=tmpfs,target=/tmp smoke_home="$(mktemp -d)" && \

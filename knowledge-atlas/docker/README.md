@@ -200,6 +200,10 @@ profiles. Sign in to Codex in the deployment:
 atlas_compose run --rm atlas exec codex login --device-auth
 ```
 
+Enable device code authorization in your ChatGPT security settings or have your
+workspace admin enable it. Open the link printed by Codex on your host, sign in
+and enter the one-time code shown in your terminal.
+
 To use Claude, supply all six stages in `/data/profiles.json` with explicit
 providers. Set the profiles before preparation so it installs the selected
 provider. Use Claude's native subscription login:
@@ -209,26 +213,56 @@ atlas_compose run --rm atlas exec python3 -c 'import json; p=json.load(open("/op
 atlas_compose run --rm atlas exec claude auth login --claudeai
 ```
 
-The login command downloads the selected vendor's native Linux package from the
-npm registry over HTTPS and verifies the archive against the SHA-512 in its
-package lock. The image needs neither Node.js nor npm for this installation.
-Codex 0.167.0 and Claude Code 2.1.319 are installed separately under
-`/runtime/providers`. Preparation installs the providers selected by the effective
-profiles. Retry preparation or the chosen login after resolving registry access.
-Provider credentials remain in the private `/auth` volume. [Codex authentication](https://developers.openai.com/codex/auth/) · [Claude Code setup and terms](https://code.claude.com/docs/en/setup)
+Open the Claude login link from the terminal in your host browser. If Claude
+prompts for an authorization code, paste it back into the terminal.
 
-These are alternative initial configurations; editing profiles affects future
-processing/reuse identity. See [provider guidance](../docs/providers.md),
-including the qualified Codex update guidance. Sign in only the selected
-provider, or both when using mixed stage profiles. Login state lives under
-`/auth` in its own volume. Do not copy host credential files, bake credentials
-into images or include the auth volume in Atlas exports.
+Atlas uses the providers selected in its stage profiles. Sign in to those
+providers and verify their login status with the corresponding command.
+
+```sh
+atlas_compose run --rm atlas exec codex login status
+atlas_compose run --rm atlas exec claude auth status
+```
+
+Login state stays in the private `/auth` volume across CLI updates and container
+recreation. Keep this volume separate from Atlas exports and images.
+See [Codex authentication](https://learn.chatgpt.com/docs/auth#login-on-headless-devices)
+and [Claude Code authentication](https://code.claude.com/docs/en/authentication#log-in-to-claude-code).
 
 ```sh
 atlas_compose up -d --wait --wait-timeout 150
 atlas_compose logs --tail 50 atlas
 atlas_compose exec -T atlas /opt/knowledge-atlas/.venv/bin/python -m knowledge_atlas.cli status
 ```
+
+## Choose and update CLI versions
+
+Preparation installs the native Linux CLI for each selected stage provider.
+Running a provider explicitly with `exec` can also install it on first use.
+Atlas resolves the npm `latest` tag at first install and reuses the installed
+CLI on service restarts. It verifies the native archive against the SHA-512
+integrity value from the official npm registry. The image uses Python to fetch
+and extract the archives. The container disables Claude Code's background
+updater so Atlas can control the installed version.
+
+Set `ATLAS_CODEX_VERSION` or `ATLAS_CLAUDE_VERSION` in the Compose `.env` file
+to an exact release version to select a specific version. Run the updater after
+changing the setting on an existing installation. Remove the setting or set it
+to `latest` to update to the current release.
+
+```sh
+atlas_compose stop atlas
+atlas_compose run --rm --no-deps atlas providers update
+atlas_compose up -d --wait --wait-timeout 150 atlas
+```
+
+The update command without arguments updates the providers used by the stage
+profiles. Append `codex` or `claude` to update just that CLI. Atlas stages each
+replacement in the runtime volume and validates it before activation. You can
+return to a previously installed version by setting its exact version and running
+the update command again. The Docker image and the login volume can be reused.
+See [provider guidance](../docs/providers.md) for the effect of profile settings
+on future processing and evidence reuse.
 
 ## Use the installed plugin
 

@@ -128,7 +128,7 @@ def main(argv=None):
     parser.add_argument("--platform", choices=PLATFORMS, default="linux/arm64")
     parser.add_argument("--version", required=True)
     parser.add_argument("--revision", required=True)
-    parser.add_argument("--check-providers", action="store_true", help="Download and verify both pinned native CLIs")
+    parser.add_argument("--check-providers", action="store_true", help="Download and verify both native CLIs")
     args = parser.parse_args(argv)
     try:
         result = verify(args.image or args.local_id, args.version, args.revision,
