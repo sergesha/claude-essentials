@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.5.0...knowledge-atlas-v0.5.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **knowledge-atlas:** reduce the native Docker image size ([#175](https://github.com/sergesha/claude-essentials/issues/175)) ([fedd0f3](https://github.com/sergesha/claude-essentials/commit/fedd0f359e93441f80a7e8390dc51a7c38894508))
+
 ## [0.5.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.4.0...knowledge-atlas-v0.5.0) (2026-12-01)
 
 
