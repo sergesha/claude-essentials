@@ -209,9 +209,10 @@ atlas_compose run --rm atlas exec python3 -c 'import json; p=json.load(open("/op
 atlas_compose run --rm atlas exec claude auth login --claudeai
 ```
 
-The login command acquires the selected vendor's pinned Linux executable via
-npm over HTTPS. Its package lock checks the wrapper and platform package
-integrity. Codex 0.167.0 and Claude Code 2.1.319 are installed separately under
+The login command downloads the selected vendor's native Linux package from the
+npm registry over HTTPS and verifies the archive against the SHA-512 in its
+package lock. The image needs neither Node.js nor npm for this installation.
+Codex 0.167.0 and Claude Code 2.1.319 are installed separately under
 `/runtime/providers`. Preparation installs the providers selected by the effective
 profiles. Retry preparation or the chosen login after resolving registry access.
 Provider credentials remain in the private `/auth` volume. [Codex authentication](https://developers.openai.com/codex/auth/) · [Claude Code setup and terms](https://code.claude.com/docs/en/setup)

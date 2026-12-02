@@ -143,7 +143,8 @@ jobs:
           IMAGE_ID: ${{ steps.build.outputs.image }}
         run: |
           python3 knowledge-atlas/scripts/verify-release-image.py --local-id "$IMAGE_ID" \
-            --version "$ATLAS_VERSION" --revision "$ATLAS_REVISION" --platform "$ATLAS_PLATFORM"
+            --version "$ATLAS_VERSION" --revision "$ATLAS_REVISION" --platform "$ATLAS_PLATFORM" --check-providers
+          docker image inspect "$IMAGE_ID" --format 'Uncompressed image bytes: {{.Size}}'
       - uses: ./.github/actions/plugin-image-security
         if: steps.existing.outputs.digest == ''
         with:

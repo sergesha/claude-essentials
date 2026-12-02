@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Supervise the existing local Atlas components inside one container."""
+import base64
 from contextlib import ExitStack
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
@@ -82,6 +86,33 @@ def roots():
 
 SEED = Path('/opt/atlas-seed')
 PROVIDERS = {'codex': '@openai/codex', 'claude': '@anthropic-ai/claude-code'}
+PROVIDER_ARCHITECTURES = {'x86_64': 'x64', 'aarch64': 'arm64'}
+
+
+def install_provider(recipe, name, staging, relative):
+    machine = platform.machine()
+    if sys.platform != 'linux' or machine not in PROVIDER_ARCHITECTURES:
+        raise RuntimeError(f'Unsupported Docker platform for {name}: {sys.platform}/{machine}')
+    platform_package = f'{PROVIDERS[name]}-linux-{PROVIDER_ARCHITECTURES[machine]}'
+    lock = json.loads((recipe / 'package-lock.json').read_text())
+    artifact = lock['packages'][f'node_modules/{platform_package}']
+    archive = staging / 'provider.tgz'
+    with urllib.request.urlopen(artifact['resolved'], timeout=60) as response, archive.open('wb') as output:
+        shutil.copyfileobj(response, output)
+    with archive.open('rb') as stream:
+        integrity = 'sha512-' + base64.b64encode(hashlib.file_digest(stream, 'sha512').digest()).decode('ascii')
+    if integrity != artifact['integrity']:
+        raise ValueError(f'{name} package failed its locked integrity check')
+    with tarfile.open(archive, 'r:gz') as package:
+        package.extractall(staging, filter='data')
+    archive.unlink()
+
+    executable = staging / 'package' / 'claude'
+    if name == 'codex':
+        executable = staging / 'package' / 'vendor' / f'{machine}-unknown-linux-musl' / 'bin' / 'codex'
+    link = staging / relative
+    link.parent.mkdir(parents=True)
+    link.symlink_to(os.path.relpath(executable, link.parent))
 
 
 def ensure_provider(runtime, name):
@@ -98,9 +129,8 @@ def ensure_provider(runtime, name):
         if not prefix.exists():
             with tempfile.TemporaryDirectory(dir=providers) as temporary:
                 staging = Path(temporary) / 'install'
-                shutil.copytree(recipe, staging)
-                subprocess.run(['npm', 'ci', '--include=optional', '--no-audit', '--no-fund',
-                                '--cache', str(Path(temporary) / 'cache')], cwd=staging, check=True)
+                staging.mkdir()
+                install_provider(recipe, name, staging, relative)
                 verify_provider(staging / relative, name)
                 staging.rename(prefix)
         else:

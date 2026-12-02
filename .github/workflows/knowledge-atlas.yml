@@ -117,7 +117,8 @@ jobs:
           ATLAS_VERSION: ${{ steps.build.outputs.version }}
         run: |
           python3 knowledge-atlas/scripts/verify-release-image.py --local-id "$IMAGE_ID" --platform "$ATLAS_PLATFORM" \
-            --version "$ATLAS_VERSION" --revision "$GITHUB_SHA"
+            --version "$ATLAS_VERSION" --revision "$GITHUB_SHA" --check-providers
+          docker image inspect "$IMAGE_ID" --format 'Uncompressed image bytes: {{.Size}}'
       - uses: ./.github/actions/plugin-image-security
         with:
           producer: knowledge-atlas

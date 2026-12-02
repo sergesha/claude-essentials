@@ -1,7 +1,3 @@
-FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
-ADD --checksum=sha256:8ad8563b81e71b90ef405b140bccf3ba9b5e7884ab210bd49ee4e2f4bc6f61f5 https://registry.npmjs.org/npm/-/npm-11.21.2.tgz /tmp/npm.tgz
-RUN mkdir /opt/npm && tar -xzf /tmp/npm.tgz --strip-components=1 -C /opt/npm
-
 FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
 FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5 AS system
 ENV DEBIAN_FRONTEND=noninteractive UV_PYTHON_INSTALL_DIR=/opt/uv/python
@@ -43,11 +39,7 @@ WORKDIR /opt/knowledge-atlas
 # One layer preserves shared Python files as hard links across the two environments.
 COPY --from=builder /opt/image-payload/ /opt/
 COPY --from=builder /opt/atlas-distribution /usr/share/doc/knowledge-atlas
-COPY --from=node /usr/local/bin/node /usr/local/bin/node
-COPY --from=node /usr/local/LICENSE /usr/share/doc/nodejs/LICENSE
-COPY --from=node /opt/npm /usr/local/lib/node_modules/npm
 RUN ln -s /opt/knowledge-atlas/.venv/bin/python /usr/bin/python3 && \
-    ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
     dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' > /usr/share/doc/knowledge-atlas/debian-packages.tsv && \
     install -d -m 0700 -o ubuntu -g ubuntu /auth /runtime /data && \
     for repo in wiki terminusdb vectorlink; do git config --system --add safe.directory "/opt/atlas-seed/$repo"; done
@@ -64,7 +56,7 @@ RUN --mount=type=tmpfs,target=/tmp smoke_home="$(mktemp -d)" && \
     .venv/bin/python -c "from pathlib import Path; from knowledge_atlas.runtime import _validate_runtime,RuntimeConfig; _validate_runtime(RuntimeConfig(Path('/opt/atlas-seed')), check_model=False)" && \
     /opt/atlas-seed/python/bin/python -c "import onnxruntime, tokenizers, numpy" && \
     /opt/atlas-seed/native-tools/swipl/bin/swipl --version && \
-    echo '{"filename":"fixture.md","text":"Image build check"}' | /opt/atlas-seed/extract/target/debug/poc9-extract prepare >/dev/null && npm --version && test ! -e /opt/atlas-seed/model && \
+    echo '{"filename":"fixture.md","text":"Image build check"}' | /opt/atlas-seed/extract/target/debug/poc9-extract prepare >/dev/null && test ! -e /opt/atlas-seed/model && \
     python3 -c "import os; assert not os.listdir('/auth'), 'image auth directory must be empty'"
 ENTRYPOINT ["/opt/knowledge-atlas/.venv/bin/python", "/opt/knowledge-atlas/docker/entrypoint.py"]
 CMD ["start"]
