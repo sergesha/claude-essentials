@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class LauncherTests(unittest.TestCase):
     def run_launcher(self, mode='shared', fail_pull=False, cached=False, lookup_fails=False, ref=None, shell="bash",
-                     reuse="0", scenario="", namespace="same-namespace", host="linux/arm64",
+                     container_per_session="1", scenario="", namespace="same-namespace", host="linux/arm64",
                      cached_platform="linux/arm64", extra_env=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -83,9 +83,12 @@ else:
                  'FAIL_PULL':str(int(fail_pull)),'REDIS_MEMORY_MCP_MODE':mode,
                  'REDIS_URL':'redis://example:6379/0','EMBED_URL':'http://example:8082',
                  'NAMESPACE':namespace,'CHUNK_MAX_TOKENS':'256','EMBED_DIMENSION':'256',
-                 'REDIS_MEMORY_MCP_REUSE_PROCESS':reuse, 'SCENARIO':scenario,
+                 'SCENARIO':scenario,
                  'HOST_PLATFORM':host, 'CACHED_PLATFORM':cached_platform}
-            if reuse is None:env.pop('REDIS_MEMORY_MCP_REUSE_PROCESS')
+            env.pop("REDIS_MEMORY_MCP_REUSE_PROCESS", None)
+            env.pop("REDIS_MEMORY_MCP_CONTAINER_PER_SESSION", None)
+            if container_per_session is not None:
+                env["REDIS_MEMORY_MCP_CONTAINER_PER_SESSION"] = container_per_session
             env.update(extra_env or {})
             env.pop('REDIS_MEMORY_MCP_REF',None)
             if ref is not None:env['REDIS_MEMORY_MCP_REF']=ref
@@ -161,7 +164,7 @@ else:
     def test_reuse_keeps_independent_private_stdio_and_current_environment(self):
         for scenario in ("", "race"):
             with self.subTest(scenario=scenario):
-                result, calls = self.run_launcher(reuse="1", scenario=scenario, shell="/bin/bash")
+                result, calls = self.run_launcher(container_per_session="0", scenario=scenario, shell="/bin/bash")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 docker = [call[1:] for call in calls if call[0] == "docker"]
                 run, = (call for call in docker if call[0] == "run")
@@ -181,12 +184,12 @@ else:
     def test_reuse_refuses_foreign_broker_and_older_image(self):
         for scenario in ("mismatch", "unsupported"):
             with self.subTest(scenario=scenario):
-                result, calls = self.run_launcher(reuse="1", scenario=scenario)
+                result, calls = self.run_launcher(container_per_session="0", scenario=scenario)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(any(call[:2] == ["docker", "exec"] for call in calls))
 
     def test_expired_broker_retries_before_forwarding_stdio(self):
-        result, calls = self.run_launcher(reuse="1", scenario="expired")
+        result, calls = self.run_launcher(container_per_session="0", scenario="expired")
         self.assertEqual(result.returncode, 0, result.stderr)
         docker = [call[1:] for call in calls if call[0] == "docker"]
         self.assertEqual(sum(call[0] == "run" for call in docker), 2)
@@ -194,7 +197,7 @@ else:
 
     def test_default_slot_and_container_profile_separate_session_settings(self):
         def identity(namespace, extra_env=None):
-            result, calls = self.run_launcher(reuse=None, namespace=namespace, extra_env=extra_env)
+            result, calls = self.run_launcher(container_per_session=None, namespace=namespace, extra_env=extra_env)
             self.assertEqual(result.returncode, 0, result.stderr)
             run, = (call for call in calls if call[:2] == ["docker", "run"])
             self.assertNotIn("private-credential", str(calls) + result.stderr)
@@ -210,11 +213,49 @@ else:
         mounted = identity("one", {"REDIS_MEMORY_MCP_SOCKET_DIR": "/private/sockets"})
         self.assertEqual(baseline[0], mounted[0])
         self.assertNotEqual(baseline[1], mounted[1])
+
+    def test_plugin_configuration_forwards_the_new_and_legacy_options(self):
         manifest = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())
-        self.assertEqual(manifest["userConfig"]["reuse_process"]["default"], "1")
+        self.assertEqual(manifest["userConfig"]["container_per_session"]["default"], "")
+        self.assertIn("reuse_process", manifest["userConfig"])
+        claude = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["redis-memory-mcp"]
+        codex = json.loads((ROOT / ".codex-plugin/mcp.json").read_text())["mcpServers"]["redis-memory-mcp"]
+        for key, option in (
+            ("REDIS_MEMORY_MCP_CONTAINER_PER_SESSION", "${user_config.container_per_session}"),
+            ("REDIS_MEMORY_MCP_REUSE_PROCESS", "${user_config.reuse_process}"),
+        ):
+            self.assertEqual(claude["env"][key], option)
+            self.assertIn(key, codex["env_vars"])
+
+    def test_legacy_reuse_is_only_used_when_the_new_option_is_empty(self):
+        for container_per_session, reuse, uses_separate_container in (
+            (None, "0", True),
+            ("", "0", True),
+            (None, "1", False),
+            ("1", "1", True),
+            ("0", "0", False),
+        ):
+            with self.subTest(container_per_session=container_per_session, reuse=reuse):
+                result, calls = self.run_launcher(
+                    container_per_session=container_per_session,
+                    extra_env={"REDIS_MEMORY_MCP_REUSE_PROCESS": reuse},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run, = (call for call in calls if call[:2] == ["docker", "run"])
+                self.assertEqual("-i" in run, uses_separate_container)
+                self.assertEqual(any(call[-1] == "attach" for call in calls), not uses_separate_container)
+
+    def test_invalid_container_setting_fails_before_using_the_engine(self):
+        result, calls = self.run_launcher(
+            container_per_session="yes",
+            extra_env={"REDIS_MEMORY_MCP_REUSE_PROCESS": "0"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("REDIS_MEMORY_MCP_CONTAINER_PER_SESSION expects 0 or 1", result.stderr)
+        self.assertFalse(any(call[0] == "docker" for call in calls))
 
     def test_dedicated_default_acquires_lease_before_compose(self):
-        result, calls = self.run_launcher(mode="dedicated", reuse=None)
+        result, calls = self.run_launcher(mode="dedicated", container_per_session=None)
         self.assertEqual(result.returncode, 0, result.stderr)
         lease, = (i for i, call in enumerate(calls) if call[-1] == "backend-lease")
         compose = [i for i, call in enumerate(calls) if call[:2] == ["docker", "compose"]]
@@ -223,9 +264,9 @@ else:
 
     def test_incompatible_dedicated_launch_fails_before_backend_changes(self):
         for scenario in ("mismatch", "unsupported"):
-            result, calls = self.run_launcher(mode="dedicated", reuse=None, scenario=scenario)
+            result, calls = self.run_launcher(mode="dedicated", container_per_session=None, scenario=scenario)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("REDIS_MEMORY_MCP_REUSE_PROCESS=0", result.stderr)
+            self.assertIn("REDIS_MEMORY_MCP_CONTAINER_PER_SESSION=1", result.stderr)
             self.assertFalse(any(call[:2] == ["docker", "compose"] for call in calls))
 
 if __name__=='__main__':unittest.main()

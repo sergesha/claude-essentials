@@ -16,10 +16,16 @@
       "description": "\"dedicated\" (ensure the shared local Redis+Gemma backend is running) or \"shared\" (connect to a backend already running elsewhere)",
       "default": "dedicated"
     },
+    "container_per_session": {
+      "type": "string",
+      "title": "MCP container per session",
+      "description": "Set to 1 to launch a separate container for this MCP connection. Leave empty for the default shared container or set to 0 to select it explicitly.",
+      "default": ""
+    },
     "reuse_process": {
       "type": "string",
-      "title": "Reuse MCP process",
-      "description": "Use one local MCP process across client namespaces (default 1). Set to 0 for a separate process.",
+      "title": "Legacy MCP reuse setting",
+      "description": "Existing values apply when MCP container per session is empty. Use MCP container per session for new settings.",
       "default": "1"
     },
     "redis_url": {

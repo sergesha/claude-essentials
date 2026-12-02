@@ -24,15 +24,23 @@ if [[ ! "$REF" =~ ^redis-memory-mcp-v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   log "A published redis-memory-mcp-vX.Y.Z release is required. For development use docker-compose.build.yaml explicitly."
   exit 1
 fi
-REUSE="${REDIS_MEMORY_MCP_REUSE_PROCESS:-1}"
-case "$REUSE" in
+CONTAINER_PER_SESSION="${REDIS_MEMORY_MCP_CONTAINER_PER_SESSION:-}"
+if [[ -z "$CONTAINER_PER_SESSION" ]]; then
+  # Older plugin manifests and manual launchers still send the inverse flag.
+  case "${REDIS_MEMORY_MCP_REUSE_PROCESS:-1}" in
+    0) CONTAINER_PER_SESSION=1 ;;
+    1) CONTAINER_PER_SESSION=0 ;;
+    *) log "The legacy REDIS_MEMORY_MCP_REUSE_PROCESS expects 0 or 1. Use REDIS_MEMORY_MCP_CONTAINER_PER_SESSION instead."; exit 1 ;;
+  esac
+fi
+case "$CONTAINER_PER_SESSION" in
   0|1) ;;
-  *) log "REDIS_MEMORY_MCP_REUSE_PROCESS expects 0 or 1."; exit 1 ;;
+  *) log "REDIS_MEMORY_MCP_CONTAINER_PER_SESSION expects 0 or 1."; exit 1 ;;
 esac
 # Preserve explicit historical pins: those releases predate registry delivery.
 if (( 10#${BASH_REMATCH[1]} == 0 && 10#${BASH_REMATCH[2]} < 12 )); then
-  if [[ "$REUSE" != 0 ]]; then
-    log "This historical image predates session reuse. Set REDIS_MEMORY_MCP_REUSE_PROCESS=0 for this pin."
+  if [[ "$CONTAINER_PER_SESSION" != 1 ]]; then
+    log "This historical image predates session reuse. Set REDIS_MEMORY_MCP_CONTAINER_PER_SESSION=1 for this pin."
     exit 1
   fi
   log "Legacy $REF uses its original source-build launcher."
@@ -197,7 +205,7 @@ reserve_broker() {
     if state="$(docker container inspect --format '{{.Id}} {{.Config.Image}} {{index .Config.Labels "io.github.sergesha.redis-memory-stdio-profile"}} {{.State.Running}}' "$broker" 2>/dev/null)"; then
       read -r container actual_image actual_profile running <<< "$state"
       if [[ ! "$container" =~ ^[0-9a-f]{64}$ || "$actual_image" != "$IMAGE" || "$actual_profile" != "$profile" ]]; then
-        log "The broker slot is occupied by a different image, network, mount or launcher identity. Close its sessions and allow it to exit, or set REDIS_MEMORY_MCP_REUSE_PROCESS=0."
+        log "The broker slot is occupied by a different image, network, mount or launcher identity. Close its sessions and allow it to exit, or set REDIS_MEMORY_MCP_CONTAINER_PER_SESSION=1."
         return 1
       fi
       if [[ "$running" == true ]] && docker exec "$container" python -m stdio_broker ready >/dev/null 2>&1; then
@@ -229,9 +237,9 @@ acquire_backend_lease() {
   fi
 }
 
-if [[ "$REUSE" == 1 ]]; then
+if [[ "$CONTAINER_PER_SESSION" == 0 ]]; then
   if [[ "$(docker image inspect --format '{{index .Config.Labels "io.github.sergesha.redis-memory-stdio-broker"}}' "$IMAGE")" != 2 ]]; then
-    log "The selected image predates session-aware reuse. Select a current release or set REDIS_MEMORY_MCP_REUSE_PROCESS=0."
+    log "The selected image predates session-aware reuse. Select a current release or set REDIS_MEMORY_MCP_CONTAINER_PER_SESSION=1."
     exit 1
   fi
   if ! key="$(broker_key)"; then
@@ -297,7 +305,7 @@ printf '%s\n' "$REF" > "$REF_FILE"
 if [ "$MODE" = dedicated ]; then printf '%s\n' "$REF" > "$WORK_DIR/.compose-ref"; fi
 log "Ready ($REF)."
 
-if [[ "$REUSE" == 0 ]]; then
+if [[ "$CONTAINER_PER_SESSION" == 1 ]]; then
   exec docker run --rm -i "${CONTAINER_ARGS[@]}" "${SESSION_ENV[@]}" "$IMAGE"
 fi
 # Release the lease before handing over stdin. Never replay a client stream.
