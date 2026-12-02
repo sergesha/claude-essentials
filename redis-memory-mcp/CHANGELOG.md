@@ -5,6 +5,18 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0](https://github.com/sergesha/claude-essentials/compare/redis-memory-mcp-v0.14.1...redis-memory-mcp-v0.15.0) (2026-12-02)
+
+
+### Features
+
+* **redis-memory-mcp:** migrate Docker to Redis 8 and slim service images ([#176](https://github.com/sergesha/claude-essentials/issues/176)) ([317d0cb](https://github.com/sergesha/claude-essentials/commit/317d0cb7898475038a0ecad117b945bab3e7667e))
+
+
+### Bug Fixes
+
+* **redis-memory-mcp:** show the release tag in Docker ([#173](https://github.com/sergesha/claude-essentials/issues/173)) ([bba0807](https://github.com/sergesha/claude-essentials/commit/bba08076cf8d537733812f99a3146b3a1ff4d844))
+
 ## [0.14.1](https://github.com/sergesha/claude-essentials/compare/redis-memory-mcp-v0.14.0...redis-memory-mcp-v0.14.1) (2026-12-02)
 
 
