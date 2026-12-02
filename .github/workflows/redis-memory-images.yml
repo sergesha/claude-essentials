@@ -44,6 +44,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check current EmbeddingGemma Q4 files
+        if: matrix.target == 'embeddings' && matrix.arch == 'amd64'
+        run: python3 redis-memory-mcp/scripts/check_model_freshness.py
       - name: Verify source and build candidate
         id: build
         run: |

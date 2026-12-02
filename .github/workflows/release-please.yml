@@ -406,6 +406,8 @@ jobs:
         with:
           ref: ${{ needs.release-please.outputs.redis_sha }}
           persist-credentials: false
+      - name: Check current EmbeddingGemma Q4 files before publishing
+        run: python3 redis-memory-mcp/scripts/check_model_freshness.py
       - uses: ./.github/actions/plugin-image-security/setup-docker
       - uses: actions/download-artifact@v4
         with:

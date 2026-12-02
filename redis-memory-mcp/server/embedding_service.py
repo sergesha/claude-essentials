@@ -6,13 +6,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import numpy as np
-from embedding import MODEL, REVISION, TOKENIZER_SHA256, endpoint_info
-
-FILES = {
-    'tokenizer.json': TOKENIZER_SHA256,
-    'onnx/model_q4.onnx': 'ad1dfee81a70f7944b9b9d1cc6e48075b832881cf33fab2f2b248be78f3f0043',
-    'onnx/model_q4.onnx_data': '599962c3143b040de2dd05e5975be3e9091dd067cacc6a8f7186e3203bab9e02',
-}
+from embedding import MODEL, MODEL_FILE_SHA256, REVISION, endpoint_info
 
 class Runtime:
     def __init__(self):
@@ -20,7 +14,7 @@ class Runtime:
         from tokenizers import Tokenizer
         import onnxruntime as ort
         paths = {}
-        for name, digest in FILES.items():
+        for name, digest in MODEL_FILE_SHA256.items():
             directory = os.getenv('EMBED_MODEL_PATH')
             path = Path(directory) / name if directory else Path(hf_hub_download(MODEL, name, revision=REVISION))
             with path.open('rb') as stream:
