@@ -54,7 +54,7 @@ else:
   override=Path(a[a.index('config')-1]).read_text()
   assert override.count('platform: ${DOCKER_DEFAULT_PLATFORM:')==2
   assert 'image: ${REDIS_MEMORY_EMBEDDINGS_IMAGE:' in override
-  print('redis/redis-stack-server:latest')
+  print('redis:8-alpine')
   print('ghcr.io/sergesha/redis-memory-embeddings:0.12.0')
  if a[0]=='pull' and os.environ['FAIL_PULL']=='1':sys.exit(1)
  state=Path(os.environ['CALLS']).with_name('broker')
@@ -128,7 +128,7 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         pulls = [call for call in calls if call[:2] == ["docker", "pull"]]
         self.assertEqual({call[-1] for call in pulls}, {
-            "redis/redis-stack-server:latest",
+            "redis:8-alpine",
             "ghcr.io/sergesha/redis-memory-mcp:0.12.0",
             "ghcr.io/sergesha/redis-memory-embeddings:0.12.0",
         })

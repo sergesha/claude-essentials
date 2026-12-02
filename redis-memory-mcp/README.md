@@ -17,7 +17,7 @@ repo now only redirects `start.sh` here, see its README for details.
 - **Dual-scope access** — every tool call takes `shared: bool`, so one client can reach both its own namespaced area and the always-present shared area, per call
 - **Isolated subspaces** — optional per-call `scope` selects an independent subspace inside the own or shared area, without changing the MCP connection's `NAMESPACE`
 - **Shared deployment** — `REDIS_MEMORY_MCP_MODE=shared` lets many agents reuse one backend instead of each starting its own
-- **Self-contained** — Docker stack: Redis Stack + EmbeddingGemma Q4 embeddings + MCP server
+- **Self-contained** — Docker stack: Redis 8 + EmbeddingGemma Q4 embeddings + MCP server
 
 ## Quick Start (standalone, outside Claude Code)
 
@@ -169,7 +169,7 @@ a pinned backend remains pinned independently of the plugin version.
 ### 0.12.0 prebuilt Docker images
 
 The launcher selects the Docker or Podman host architecture for the MCP server,
-Redis Stack and embeddings. If a local tag points to the other architecture,
+Redis and embeddings. If a local tag points to the other architecture,
 the launcher pulls the native image before starting containers. The existing
 Redis data mount stays in use.
 
@@ -182,8 +182,25 @@ The launcher pulls the selected release and runs the bridge by registry digest.
 Version tags are immutable; already cached images can be reused offline. It does
 not build a replacement when a registry request fails. A GitHub release can appear
 before its image pipeline finishes; retry after that pipeline succeeds. The model
-is still downloaded on the embeddings service's first start and retained in its
-existing cache. Redis Stack remains the upstream Redis image.
+is downloaded on the embeddings service's first start and retained in its
+existing cache.
+
+### Upgrade a Redis Stack deployment to Redis 8
+
+The backend uses the official `redis:8-alpine` image with Redis Search included.
+The bundled runtime configuration preserves scheduled RDB snapshots, AOF with
+`appendfsync everysec`, a `2gb` Redis memory limit, and `volatile-lru`. Inline
+Compose configuration requires Docker Compose 2.23.1 or later. If an overlay
+previously set `REDIS_ARGS`, move its settings into the `redis_runtime` Compose
+config or an explicit `redis-server` command.
+
+Before enabling the new release for an existing deployment, stop writes and stop
+the old Redis container. Back up the entire existing Redis data directory,
+including `dump.rdb` and the `appendonlydir` directory. Start Redis 8 with the
+same data mount, verify `DBSIZE`, `FT._LIST` and a semantic search in Redis Memory,
+then resume writes. Keep the old image and the Redis Stack backup for rollback.
+To roll back, start the old image against that backup in a separate directory.
+[Redis standalone upgrade guide](https://redis.io/docs/latest/operate/oss_and_stack/install/upgrade/standalone/)
 
 In dedicated mode the launcher retains the cache directory, Redis data and model
 mounts, and automatically includes `docker-compose.local.yaml` when present.
@@ -265,7 +282,7 @@ settings only if necessary. Keep the anonymous verification job mandatory.
 
 ```
 ┌─────────────────┐     ┌────────────────────┐     ┌───────────────────┐
-│  Cursor / Claude │────▶│  redis-memory-mcp  │────▶│   Redis Stack     │
+│  Cursor / Claude │────▶│  redis-memory-mcp  │────▶│     Redis 8       │
 │  (MCP client)    │ MCP │  (Python, stdio)   │     │   + RediSearch    │
 └─────────────────┘     └────────┬───────────┘     │   + FLAT index    │
                                  │                  └───────────────────┘
@@ -276,7 +293,7 @@ settings only if necessary. Keep the anonymous verification job mandatory.
                         └────────────────────┘
 ```
 
-- **Redis Stack** — RediSearch module with exact FLAT vector indexes (256 dimensions by default, cosine)
+- **Redis 8** — integrated Redis Search with exact FLAT vector indexes (256 dimensions by default, cosine)
 - **Gemma service** — `onnx-community/embeddinggemma-300m-ONNX`, pinned Q4 conversion (multilingual, ONNX Runtime CPU)
 - **MCP server** — Python MCP SDK 2.x (`MCPServer`) over stdio
 
@@ -306,7 +323,7 @@ export NAMESPACE=my-project  # optional
 .venv/bin/redis-memory-mcp
 ```
 
-Semantic tools require both Redis Stack and the embeddings service; the KV
+Semantic tools require Redis Search and the embeddings service. The KV
 tools require Redis only. Put optional Redis ACL credentials in `REDIS_URL` and
 keep them out of command arguments and committed MCP configuration. Native
 execution preserves the existing namespace and ACL behavior. Launcher-only
@@ -330,7 +347,7 @@ settings such as `REDIS_MEMORY_MCP_MODE`, `REDIS_MEMORY_MCP_NETWORK`, and
 
 ### Shared Deployment (one backend, many agents)
 
-By default (`start.sh`, mode `dedicated`) the launcher ensures the shared local Redis Stack and Gemma containers are running. Each stdio MCP connection still has its own lightweight bridge container; the backend and model are shared.
+By default (`start.sh`, mode `dedicated`) the launcher ensures the shared local Redis and Gemma containers are running. Each stdio connection uses the shared MCP broker unless configured with a separate session container.
 
 `REDIS_MEMORY_MCP_MODE=shared` skips that: it requires `REDIS_URL` and `EMBED_URL` to already point at a backend started elsewhere, and connects to it instead of starting a new one. Typical layout — one user/process owns the backend (plain `docker compose up -d redis embeddings`, no `start.sh` involved), every other user's MCP client config runs `start.sh` with:
 
@@ -442,8 +459,7 @@ storing anything sensitive or exposing the backend beyond a single trusted machi
   rules typically **bypass `ufw`**. On a host with a public IP that is an open, unauthenticated
   database. Restrict it: bind the ports to a trusted interface, put the host behind a firewall
   Docker cannot bypass, or run the whole stack on an isolated network.
-- **No RedisInsight GUI.** This package uses `redis/redis-stack-server` (server only); it does
-  not expose the RedisInsight web UI (port 8001).
+- **No RedisInsight GUI.** The official Redis image exposes only the Redis service.
 
 ### Enforced multi-tenant isolation (Redis ACLs)
 

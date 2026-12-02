@@ -1,6 +1,7 @@
 name: redis-memory
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "redis-memory-mcp/**"
@@ -29,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       redis:
-        image: redis/redis-stack-server:latest
+        image: redis:8-alpine
         ports:
           - 6379:6379
         options: >-

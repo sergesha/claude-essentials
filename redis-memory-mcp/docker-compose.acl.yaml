@@ -15,11 +15,7 @@
 # "Enforced multi-tenant isolation (Redis ACLs)".
 services:
   redis:
-    volumes:
-      # redis-stack-server auto-loads /redis-stack.conf; this committed fragment
-      # only adds `aclfile /etc/redis/users.acl`. The base file's REDIS_ARGS
-      # persistence tuning still applies on top, so it is NOT duplicated here.
-      - ./redis-acl-enable.conf:/redis-stack.conf:ro
+    command: [redis-server, /usr/local/etc/redis/redis.conf, --aclfile, /etc/redis/users.acl]
     configs:
       # The ACL users file is a `config`, not a service bind mount, on purpose:
       # if redis-acl.acl does not exist yet, `up` fails loudly (missing source

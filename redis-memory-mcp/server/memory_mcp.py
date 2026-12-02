@@ -22,7 +22,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 
 from embedding import Embedder
-from memory_index import MemoryIndex
+from memory_index import MemoryIndex, missing_index
 from session_settings import SessionSettings, environment
 
 DEFAULT_SETTINGS = SessionSettings.parse(environment())
@@ -120,7 +120,7 @@ async def _scope_index(r, index: str, mem_prefix: str, *, create: bool = False) 
     try:
         info = await r.execute_command("FT.INFO", index)
     except ResponseError as exc:
-        if "unknown index name" not in str(exc).lower():
+        if not missing_index(exc):
             raise
         if not create:
             return False

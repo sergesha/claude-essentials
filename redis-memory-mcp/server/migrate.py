@@ -16,7 +16,7 @@ import uuid
 
 import redis.asyncio as redis
 from embedding import Embedder
-from memory_index import MemoryIndex, mapping, decode, UUID, identity
+from memory_index import MemoryIndex, mapping, decode, UUID, identity, missing_index
 
 LOCK = 'emb:migration-lock'
 AREA = re.compile(r'(?:mem:|ns:[A-Za-z0-9_-]+:mem:|ns:[A-Za-z0-9_-]*:scope:[A-Za-z0-9_-]{1,128}:mem:)')
@@ -250,7 +250,7 @@ class Migration:
                 try:
                     info=mapping(await self.r.execute_command('FT.INFO',oldindex))
                 except redis.ResponseError as exc:
-                    if 'unknown index name' not in str(exc).lower():raise
+                    if not missing_index(exc):raise
                 else:
                     definition=mapping(info['index_definition'])
                     if [decode(x) for x in definition.get('prefixes',[])]!=[oldprefix]:

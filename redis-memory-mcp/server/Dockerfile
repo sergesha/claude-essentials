@@ -30,15 +30,24 @@ PY
 test "$(python -m ensurepip --version)" = "pip 26.3"
 SH
 WORKDIR /app
-COPY . .
-RUN pip install --no-cache-dir .
-CMD ["redis-memory-mcp"]
 
 FROM base AS embeddings
-RUN pip install --no-cache-dir '.[embeddings]'
+RUN --mount=type=bind,source=pyproject.toml,target=/tmp/pyproject.toml python - <<'PY'
+import subprocess
+import sys
+import tomllib
+
+with open('/tmp/pyproject.toml', 'rb') as metadata:
+    dependencies = tomllib.load(metadata)['project']['optional-dependencies']['embeddings']
+subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', *dependencies], check=True)
+PY
+COPY embedding.py embedding_model.py embedding_service.py ./
+RUN printf '%s\n' '#!/bin/sh' 'exec python -m embedding_service "$@"' > /usr/local/bin/redis-memory-embeddings && \
+    chmod 0755 /usr/local/bin/redis-memory-embeddings
 ENV EMBED_HOST=0.0.0.0 EMBED_PORT=80 HF_HOME=/data
 CMD ["redis-memory-embeddings"]
 
 FROM base AS mcp
+RUN --mount=type=bind,source=.,target=/src pip install --no-cache-dir /src
 LABEL io.github.sergesha.redis-memory-stdio-broker=2
 CMD ["redis-memory-mcp"]

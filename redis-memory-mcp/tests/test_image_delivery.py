@@ -56,6 +56,22 @@ class ImageDeliveryTests(unittest.TestCase):
             with self.subTest(service=name):
                 self.assertNotIn('platform', services[name])
 
+    def test_redis_8_uses_explicit_persistence_and_acl_configuration(self):
+        import yaml
+
+        base = yaml.safe_load((ROOT / 'docker-compose.yaml').read_text())
+        acl = yaml.safe_load((ROOT / 'docker-compose.acl.yaml').read_text())
+        redis = base['services']['redis']
+        self.assertEqual(redis['image'], 'redis:8-alpine')
+        config, = redis['configs']
+        self.assertEqual(redis['command'], ['redis-server', config['target']])
+        self.assertEqual(acl['services']['redis']['command'],
+                         [*redis['command'], '--aclfile', '/etc/redis/users.acl'])
+        self.assertEqual(base['configs'][config['source']]['content'].splitlines(), [
+            'save 900 1', 'save 300 10', 'appendonly yes', 'appendfsync everysec',
+            'maxmemory 2gb', 'maxmemory-policy volatile-lru',
+        ])
+
     def test_publisher_waits_for_all_candidates(self):
         # Parse workflow structure when PyYAML is available in the CI test environment.
         import yaml
