@@ -8,6 +8,7 @@
       ],
       "env": {
         "REDIS_MEMORY_MCP_MODE": "${user_config.mode}",
+        "REDIS_MEMORY_MCP_CONTAINER_PER_SESSION": "${user_config.container_per_session}",
         "REDIS_MEMORY_MCP_REUSE_PROCESS": "${user_config.reuse_process}",
         "REDIS_URL": "${user_config.redis_url}",
         "EMBED_URL": "${user_config.embed_url}",

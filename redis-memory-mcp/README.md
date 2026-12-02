@@ -141,13 +141,18 @@ All sessions in a slot use the same release image, container network, socket
 directory and launcher group permissions. If a launch requires a different
 configuration, close the existing sessions and wait for the broker to exit
 after five idle minutes. To run a separate MCP container immediately, set
-`REDIS_MEMORY_MCP_REUSE_PROCESS=0` before starting Codex, or select
-`reuse_process=0` in Claude Code. Backend ownership still follows
+`REDIS_MEMORY_MCP_CONTAINER_PER_SESSION=1` before starting Codex, or set
+`container_per_session=1` in Claude Code. Backend ownership still follows
 `REDIS_MEMORY_MCP_MODE`.
 
-For a historical release pin whose image predates session-aware reuse, select
-`0` explicitly. During an upgrade, existing 0.13 stdio connections finish in
-their original per-configuration brokers and those brokers exit when idle.
+The shared container is the default. Set the new option to `0` to select
+it explicitly. An old `REDIS_MEMORY_MCP_REUSE_PROCESS` or Claude Code
+`reuse_process` value still applies when the new option is empty.
+
+For a historical release pin whose image predates session-aware reuse, set
+`REDIS_MEMORY_MCP_CONTAINER_PER_SESSION=1`. During an upgrade, existing 0.13 stdio
+connections finish in their original per-configuration brokers, which exit
+when idle.
 Close clients using the old dedicated backend before upgrading its release.
 
 ### Upgrade (both clients)
