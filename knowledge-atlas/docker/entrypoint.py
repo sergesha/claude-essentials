@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from urllib.parse import quote, urlsplit
 
 from knowledge_atlas.packaged_runtime import check_packaged_runtime, seed_packaged_runtime
 from knowledge_atlas.http_api import write_private
@@ -87,63 +89,135 @@ def roots():
 SEED = Path('/opt/atlas-seed')
 PROVIDERS = {'codex': '@openai/codex', 'claude': '@anthropic-ai/claude-code'}
 PROVIDER_ARCHITECTURES = {'x86_64': 'x64', 'aarch64': 'arm64'}
+NPM_REGISTRY = 'registry.npmjs.org'
+VERSION = r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?'
 
 
-def install_provider(recipe, name, staging, relative):
+def provider_version(name):
+    requested = os.environ.get(f'ATLAS_{name.upper()}_VERSION') or 'latest'
+    if requested != 'latest' and not re.fullmatch(VERSION, requested):
+        raise ValueError(f'ATLAS_{name.upper()}_VERSION must be latest or an exact CLI version')
+    return requested
+
+
+def npm_version(package, version):
+    url = f'https://{NPM_REGISTRY}/{quote(package, safe="@")}/{version}'
+    with urllib.request.urlopen(url, timeout=30) as response:
+        metadata = json.load(response)
+    actual = metadata.get('version', '')
+    if (metadata.get('name') != package or not re.fullmatch(VERSION, actual)
+            or (version != 'latest' and version != actual)):
+        raise ValueError(f'npm returned unexpected package metadata for {package}@{version}')
+    return metadata
+
+
+def resolve_provider(name, requested):
     machine = platform.machine()
     if sys.platform != 'linux' or machine not in PROVIDER_ARCHITECTURES:
         raise RuntimeError(f'Unsupported Docker platform for {name}: {sys.platform}/{machine}')
-    platform_package = f'{PROVIDERS[name]}-linux-{PROVIDER_ARCHITECTURES[machine]}'
-    lock = json.loads((recipe / 'package-lock.json').read_text())
-    artifact = lock['packages'][f'node_modules/{platform_package}']
+    package = PROVIDERS[name]
+    arch = PROVIDER_ARCHITECTURES[machine]
+    native_name = f'{package}-linux-{arch}'
+    metadata = npm_version(package, requested)
+    version = metadata['version']
+    dependency = metadata.get('optionalDependencies', {}).get(native_name, '')
+    # Codex publishes Linux builds as npm aliases of its platform-suffixed releases.
+    if name == 'codex' and dependency == f'npm:{package}@{version}-linux-{arch}':
+        artifact = npm_version(package, f'{version}-linux-{arch}')
+    elif dependency == version:
+        artifact = npm_version(native_name, version)
+    else:
+        raise ValueError(f'{name} {version} does not advertise a supported native Linux {arch} package')
+    executable = (Path('package/vendor') / f'{machine}-unknown-linux-musl' / 'bin/codex'
+                  if name == 'codex' else Path('package/claude'))
+    return version, artifact['dist'], executable
+
+
+def install_provider(artifact, name, staging):
+    url = artifact['tarball']
+    address = urlsplit(url)
+    if address.scheme != 'https' or address.netloc != NPM_REGISTRY:
+        raise ValueError(f'{name} archive must use the official npm registry over HTTPS')
     archive = staging / 'provider.tgz'
-    with urllib.request.urlopen(artifact['resolved'], timeout=60) as response, archive.open('wb') as output:
+    with urllib.request.urlopen(url, timeout=60) as response, archive.open('wb') as output:
         shutil.copyfileobj(response, output)
     with archive.open('rb') as stream:
         integrity = 'sha512-' + base64.b64encode(hashlib.file_digest(stream, 'sha512').digest()).decode('ascii')
     if integrity != artifact['integrity']:
-        raise ValueError(f'{name} package failed its locked integrity check')
+        raise ValueError(f'{name} package failed its registry integrity check')
     with tarfile.open(archive, 'r:gz') as package:
         package.extractall(staging, filter='data')
     archive.unlink()
 
-    executable = staging / 'package' / 'claude'
-    if name == 'codex':
-        executable = staging / 'package' / 'vendor' / f'{machine}-unknown-linux-musl' / 'bin' / 'codex'
-    link = staging / relative
-    link.parent.mkdir(parents=True)
-    link.symlink_to(os.path.relpath(executable, link.parent))
 
-
-def ensure_provider(runtime, name):
-    """Install the selected vendor binary into this deployment using its integrity lock."""
+def ensure_provider(runtime, name, *, refresh=False):
+    """Install on first use and activate each verified replacement atomically."""
     if not isinstance(name, str) or name not in PROVIDERS:
         raise ValueError('unsupported provider; choose codex or claude')
-    recipe = PACKAGE / 'docker/providers' / name
+    requested = provider_version(name)
     providers = runtime / 'providers'
     providers.mkdir(exist_ok=True)
     prefix = providers / name
-    relative = Path('node_modules/.bin') / name
+    link = prefix / 'node_modules/.bin' / name
     with (providers / (name + '.lock')).open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if not prefix.exists():
-            with tempfile.TemporaryDirectory(dir=providers) as temporary:
-                staging = Path(temporary) / 'install'
-                staging.mkdir()
-                install_provider(recipe, name, staging, relative)
-                verify_provider(staging / relative, name)
-                staging.rename(prefix)
-        else:
-            verify_provider(prefix / relative, name)
-    return prefix / relative
+        if link.is_file() and (not refresh or requested != 'latest'):
+            try:
+                verify_provider(link, name, requested)
+                return link
+            except RuntimeError:
+                if not refresh:
+                    raise
+        version, artifact, executable = resolve_provider(name, requested)
+        if link.is_file() and refresh and requested == 'latest':
+            try:
+                verify_provider(link, name, version)
+                return link
+            except RuntimeError:
+                pass
+        installs = prefix / 'versions'
+        installs.mkdir(parents=True, exist_ok=True)
+        release = installs / version
+        with tempfile.TemporaryDirectory(dir=installs) as temporary:
+            stage = Path(temporary)
+            if not release.exists():
+                package = stage / 'install'
+                package.mkdir()
+                install_provider(artifact, name, package)
+                verify_provider(package / executable, name, version)
+                package.rename(release)
+            else:
+                verify_provider(release / executable, name, version)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            next_link = stage / 'active'
+            next_link.symlink_to(os.path.relpath(release / executable, link.parent))
+            next_link.replace(link)
+        return link
 
 
-def verify_provider(path, name):
-    recipe = PACKAGE / 'docker/providers' / name / 'package.json'
-    version = json.loads(recipe.read_text())['dependencies'][PROVIDERS[name]]
-    if path.is_file() and version in subprocess.check_output([path, '--version'], text=True).split():
-        return
-    raise RuntimeError(f'{name} {version} is required; run prepare with the configured profiles or use a fresh runtime volume')
+def verify_provider(path, name, requested):
+    instruction = f'{name} requires {requested}; run prepare for first install or providers update {name}'
+    try:
+        output = subprocess.check_output([path, '--version'], text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(instruction) from error
+    version = next((token for token in output.split() if re.fullmatch(VERSION, token)), None)
+    if version is None or requested not in ('latest', version):
+        raise RuntimeError(instruction)
+    return version
+
+
+def update_providers(runtime, data, requested):
+    try:
+        with directory_lock(data, blocking=False):
+            check_packaged_runtime(SEED, runtime)
+            profiles = read_profiles(data / 'profiles.json')
+            names = requested or sorted({profile['provider'] for profile in profiles.values()})
+            for name in names:
+                path = ensure_provider(runtime, name, refresh=True)
+                print(f'{name} {verify_provider(path, name, provider_version(name))}', flush=True)
+    except BlockingIOError as error:
+        raise RuntimeError('stop the Atlas service before updating its provider CLIs') from error
 
 
 def read_profiles(path):
@@ -200,7 +274,7 @@ def start_components(runtime, data):
                 raise ValueError('unsupported deployment state without its service registry')
     check_packaged_runtime(SEED, runtime)
     for name in sorted({profile['provider'] for profile in profiles.values()}):
-        verify_provider(runtime / 'providers' / name / 'node_modules/.bin' / name, name)
+        verify_provider(runtime / 'providers' / name / 'node_modules/.bin' / name, name, provider_version(name))
     initialize_service_storage(service)
     write_private(data / 'service-config.json', json.dumps(config))
     python = runtime / 'python/bin/python'
@@ -263,6 +337,8 @@ def main():
         for name in sorted({p['provider'] for p in profiles.values()}):
             ensure_provider(runtime, name)
         print(identity)
+    elif args[:2] == ['providers', 'update'] and (len(args) == 2 or (len(args) == 3 and args[2] in PROVIDERS)):
+        update_providers(*roots(), args[2:])
     elif args[0] == 'exec' and len(args) > 1:
         if args[1] in PROVIDERS:
             runtime, _ = roots()
@@ -271,7 +347,7 @@ def main():
             os.execv(binary, args[1:])
         os.execvp(args[1], args[1:])
     else:
-        raise SystemExit('usage: entrypoint.py [start|prepare|exec COMMAND ...]')
+        raise SystemExit('usage: entrypoint.py [start|prepare|providers update [codex|claude]|exec COMMAND ...]')
 
 
 if __name__ == '__main__':

@@ -484,11 +484,15 @@ def compose_service(*files):
     return json.loads(result.stdout)['services']['atlas']
 
 
-def test_default_compose_pulls_only():
+def test_default_compose_pulls_only(monkeypatch):
+    monkeypatch.delenv('ATLAS_CODEX_VERSION', raising=False)
+    monkeypatch.setenv('ATLAS_CLAUDE_VERSION', '2.1.319')
     service = compose_service('compose.yaml')
     assert service['image'] == f'ghcr.io/sergesha/knowledge-atlas:{PACKAGE_VERSION}'
     assert 'build' not in service
     assert {v['target'] for v in service['volumes']} == {'/runtime', '/data', '/auth'}
+    assert service['environment']['ATLAS_CODEX_VERSION'] == 'latest'
+    assert service['environment']['ATLAS_CLAUDE_VERSION'] == '2.1.319'
 
 
 def test_explicit_build_overlay():
@@ -501,62 +505,100 @@ def test_explicit_build_overlay():
     assert service['build']['args']['ATLAS_REVISION'] == '1' * 40
 
 
-@pytest.mark.parametrize(('provider', 'package', 'version'), [
-    ('codex', '@openai/codex', '0.167.0'), ('claude', '@anthropic-ai/claude-code', '2.1.319')])
-def test_provider_login_acquires_verified_selected_cli(tmp_path, monkeypatch, provider, package, version):
+@pytest.mark.parametrize(('machine', 'arch'), [('aarch64', 'arm64'), ('x86_64', 'x64')])
+@pytest.mark.parametrize(('provider', 'package'), [
+    ('codex', '@openai/codex'),
+    ('claude', '@anthropic-ai/claude-code'),
+])
+def test_provider_installs_and_updates_verified_native_cli(tmp_path, monkeypatch, provider, package, machine, arch):
     import base64
     import hashlib
     import io
     import tarfile
+    from urllib.parse import quote
 
     module = deployment()
-    archive = io.BytesIO()
-    filename = ('package/vendor/aarch64-unknown-linux-musl/bin/codex' if provider == 'codex'
-                else 'package/claude')
-    script = f'#!/bin/sh\necho {version}\n'.encode()
-    with tarfile.open(fileobj=archive, mode='w:gz') as package_archive:
-        member = tarfile.TarInfo(filename)
-        member.mode = 0o755
-        member.size = len(script)
-        package_archive.addfile(member, io.BytesIO(script))
-    integrity = base64.b64encode(hashlib.sha512(archive.getvalue()).digest()).decode('ascii')
-    recipe = tmp_path / 'docker/providers' / provider
-    recipe.mkdir(parents=True)
-    upstream = json.loads((PACKAGE / 'docker/providers' / provider / 'package-lock.json').read_text())
-    artifact = upstream['packages'][f'node_modules/{package}-linux-arm64']
-    assert artifact['version'].startswith(version)
-    artifact['integrity'] = 'sha512-' + integrity
-    (recipe / 'package-lock.json').write_text(json.dumps(upstream))
-    (recipe / 'package.json').write_text(json.dumps({'dependencies': {package: version}}))
-    monkeypatch.setattr(module, 'PACKAGE', tmp_path)
+    key = f'ATLAS_{provider.upper()}_VERSION'
+    monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(module.sys, 'platform', 'linux')
-    monkeypatch.setattr(module.platform, 'machine', lambda: 'aarch64')
+    monkeypatch.setattr(module.platform, 'machine', lambda: machine)
+    origin = 'https://registry.npmjs.org'
+    native_name = f'{package}-linux-{arch}'
+    source = f'{origin}/{quote(package, safe="@")}'
+    filename = f'package/vendor/{machine}-unknown-linux-musl/bin/codex' if provider == 'codex' else 'package/claude'
     downloads = []
+    responses = {}
+
+    def publish(version, *, corrupt=False):
+        archive = io.BytesIO()
+        script = f'#!/bin/sh\necho {version}\n'.encode()
+        with tarfile.open(fileobj=archive, mode='w:gz') as package_archive:
+            member = tarfile.TarInfo(filename)
+            member.mode = 0o755
+            member.size = len(script)
+            package_archive.addfile(member, io.BytesIO(script))
+        payload = archive.getvalue()
+        checksum = base64.b64encode(hashlib.sha512(payload).digest()).decode('ascii')
+        archive_url = f'{origin}/archive-{version}.tgz'
+        if provider == 'codex':
+            artifact_name, artifact_version = package, f'{version}-linux-{arch}'
+            dependency = f'npm:{package}@{artifact_version}'
+        else:
+            artifact_name, artifact_version = native_name, version
+            dependency = version
+        wrapper = {'name': package, 'version': version, 'optionalDependencies': {native_name: dependency}}
+        artifact = {'name': artifact_name, 'version': artifact_version,
+                    'dist': {'tarball': archive_url, 'integrity': 'sha512-' + checksum}}
+        responses[f'{source}/latest'] = responses[f'{source}/{version}'] = json.dumps(wrapper).encode()
+        responses[f'{origin}/{quote(artifact_name, safe="@")}/{artifact_version}'] = json.dumps(artifact).encode()
+        responses[archive_url] = b'corrupt archive' if corrupt else payload
 
     def download(url, timeout):
         downloads.append(url)
-        return io.BytesIO(archive.getvalue() if len(downloads) > 1 else b'corrupt archive')
+        return io.BytesIO(responses[url])
 
     monkeypatch.setattr(module.urllib.request, 'urlopen', download)
     volume = tmp_path / 'volume'
     volume.mkdir()
-    with pytest.raises(ValueError, match='locked integrity check'):
-        module.ensure_provider(volume, provider)
-    assert not (volume / 'providers' / provider).exists()
+
+    publish('1.2.3')
     binary = module.ensure_provider(volume, provider)
     assert binary.is_relative_to(volume)
-    assert subprocess.check_output([binary, '--version'], text=True).strip() == version
+    assert module.verify_provider(binary, provider, '1.2.3') == '1.2.3'
+    assert downloads[0] == f'{source}/latest'
+    downloads.clear()
+    publish('1.2.4', corrupt=True)
     assert module.ensure_provider(volume, provider) == binary
-    assert downloads == [artifact['resolved'], artifact['resolved']]
+    assert downloads == []
+    with pytest.raises(ValueError, match='registry integrity check'):
+        module.ensure_provider(volume, provider, refresh=True)
+    assert module.verify_provider(binary, provider, '1.2.3') == '1.2.3'
+
+    publish('1.2.4')
+    assert module.ensure_provider(volume, provider, refresh=True) == binary
+    assert module.verify_provider(binary, provider, '1.2.4') == '1.2.4'
+    publish('1.2.5')
+    monkeypatch.setenv(key, '1.2.3')
+    assert module.ensure_provider(volume, provider, refresh=True) == binary
+    assert module.verify_provider(binary, provider, '1.2.3') == '1.2.3'
     assert not (volume / 'providers' / ('claude' if provider == 'codex' else 'codex')).exists()
 
 
+def test_provider_update_requires_stopping_service(tmp_path, monkeypatch):
+    module = deployment()
+    monkeypatch.setattr(module, 'check_packaged_runtime', lambda *_: pytest.fail('unexpected runtime probe'))
+    with module.directory_lock(tmp_path):
+        with pytest.raises(RuntimeError, match='stop the Atlas service'):
+            module.update_providers(tmp_path, tmp_path, ['codex'])
+
+
 def test_start_refuses_replaced_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv('ATLAS_CODEX_VERSION', '0.167.0')
     binary = tmp_path / 'runtime/providers/codex/node_modules/.bin/codex'
     binary.parent.mkdir(parents=True)
     binary.write_text('#!/bin/sh\necho "codex-cli 0.0.1"\n')
     binary.chmod(0o755)
-    with pytest.raises(RuntimeError, match='codex 0.167.0'):
+    with pytest.raises(RuntimeError, match='codex requires 0.167.0'):
         startup_config(tmp_path, monkeypatch)
     assert not (tmp_path / 'data/service-config.json').exists()
 
