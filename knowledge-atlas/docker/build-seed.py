@@ -101,6 +101,24 @@ def record_native_outputs(root: Path, materials: Path):
     (materials / "cargo-outputs.json").write_text(json.dumps(receipt, indent=2))
 
 
+def deduplicate_python_dependencies(application: Path, runtime_python: Path):
+    """Share identical wheel files in the Docker layer, retaining both environments."""
+    for application_site in application.glob('lib/python*/site-packages'):
+        runtime_site = runtime_python / application_site.relative_to(application)
+        for path in application_site.rglob('*'):
+            peer = runtime_site / path.relative_to(application_site)
+            if path.is_symlink() or peer.is_symlink() or not path.is_file() or not peer.is_file():
+                continue
+            left, right = path.stat(), peer.stat()
+            if (left.st_mode, left.st_uid, left.st_gid, left.st_size) != (
+                right.st_mode, right.st_uid, right.st_gid, right.st_size
+            ):
+                continue
+            if not path.samefile(peer) and runtime._hash(path) == runtime._hash(peer):
+                path.unlink()
+                path.hardlink_to(peer)
+
+
 def build():
     root = Path('/opt/atlas-seed')
     revision = os.environ['ATLAS_REVISION']
@@ -133,6 +151,7 @@ def build():
     for name in ('downloads', 'sources', 'swipl-build', 'cargo-home', 'cargo-target'):
         shutil.rmtree(root / name)
     (root / 'prepare.log').unlink()
+    deduplicate_python_dependencies(Path('/opt/knowledge-atlas/.venv'), root / 'python')
 
 
 if __name__ == '__main__':

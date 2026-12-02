@@ -60,7 +60,10 @@ release unqualified. The local tag stays on this Docker host.
 Both image paths run as UID/GID 1000, publish no ports and require no Docker
 socket mount, elevated capabilities or emulation. The image contains the
 prebuilt Community graph, extractor, patched sources, interpreter and embedding
-packages. During prepare it links them at their stable image paths and downloads
+packages. The image build strips unused symbols from the TerminusDB library,
+shares identical wheel files between the two Python environments, and uses the
+packaged Python interpreter for `python3`. During prepare it links the runtime
+at its stable image paths and downloads
 the three EmbeddingGemma Q4 files from the pinned ONNX Community revision into
 `/runtime/model`. Setup checks each SHA-256. It needs HTTPS access to Hugging
 Face and its download hosts. The selected revision was available anonymously.
