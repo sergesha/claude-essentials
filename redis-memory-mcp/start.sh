@@ -24,8 +24,17 @@ if [[ ! "$REF" =~ ^redis-memory-mcp-v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   log "A published redis-memory-mcp-vX.Y.Z release is required. For development use docker-compose.build.yaml explicitly."
   exit 1
 fi
+REUSE="${REDIS_MEMORY_MCP_REUSE_PROCESS:-1}"
+case "$REUSE" in
+  0|1) ;;
+  *) log "REDIS_MEMORY_MCP_REUSE_PROCESS expects 0 or 1."; exit 1 ;;
+esac
 # Preserve explicit historical pins: those releases predate registry delivery.
 if (( 10#${BASH_REMATCH[1]} == 0 && 10#${BASH_REMATCH[2]} < 12 )); then
+  if [[ "$REUSE" != 0 ]]; then
+    log "This historical image predates session reuse. Set REDIS_MEMORY_MCP_REUSE_PROCESS=0 for this pin."
+    exit 1
+  fi
   log "Legacy $REF uses its original source-build launcher."
   rm -f "$WORK_DIR/.compose-ref"
   legacy="$(mktemp)"
@@ -77,52 +86,6 @@ if [[ ! "$IMAGE" =~ ^ghcr.io/sergesha/redis-memory-mcp@sha256:[a-f0-9]{64}$ ]]; 
   log "The MCP image has no valid registry digest. Pull the selected release again."
   exit 1
 fi
-COMPOSE_FILE="$WORK_DIR/docker-compose.yaml"
-if [ "$MODE" = dedicated ]; then
-  INSTALLED_REF="$(cat "$WORK_DIR/.compose-ref" 2>/dev/null || true)"
-  if [ "$INSTALLED_REF" != "$REF" ] || [ ! -f "$COMPOSE_FILE" ]; then
-    temporary="$(mktemp "$WORK_DIR/compose.XXXXXX")"
-    trap 'rm -f "$temporary"' EXIT
-    curl -fsSL --connect-timeout 10 --max-time 60 "https://raw.githubusercontent.com/$REPO/$REF/redis-memory-mcp/docker-compose.yaml" -o "$temporary"
-    mv "$temporary" "$COMPOSE_FILE"
-    trap - EXIT
-  fi
-  compose=(docker compose -f "$COMPOSE_FILE")
-  if [ -f "$WORK_DIR/docker-compose.local.yaml" ]; then
-    compose+=(-f "$WORK_DIR/docker-compose.local.yaml")
-  fi
-  # Keep the qualified embeddings image and the host platform when a cached
-  # Compose file predates native selection. Preserve the existing storage mounts.
-  release_file="$WORK_DIR/docker-compose.release.yaml"
-  temporary="$(mktemp "$WORK_DIR/release.XXXXXX.yaml")"
-  trap 'rm -f "$temporary"' EXIT
-  # Expand the platform and release in each Compose process. Concurrent
-  # launchers can share this file without substituting each other's settings.
-  cat > "$temporary" <<'YAML'
-services:
-  redis:
-    platform: ${DOCKER_DEFAULT_PLATFORM:?Expected the container engine platform}
-  embeddings:
-    image: ${REDIS_MEMORY_EMBEDDINGS_IMAGE:?Expected the release image}
-    platform: ${DOCKER_DEFAULT_PLATFORM:?Expected the container engine platform}
-YAML
-  mv "$temporary" "$release_file"
-  trap - EXIT
-  compose+=(-f "$release_file")
-  backend_images="$("${compose[@]}" config --images redis embeddings)"
-  while IFS= read -r backend_image; do
-    ensure_native_image "$backend_image"
-  done <<< "$backend_images"
-  "${compose[@]}" up -d --no-build --pull missing --wait --wait-timeout 180 redis embeddings >&2
-else
-  log "Shared mode: using the existing backend."
-fi
-# Dedicated configuration is refreshed independently of shared bridge activation.
-printf '%s\n' "$REF" > "$REF_FILE"
-if [ "$MODE" = dedicated ]; then printf '%s\n' "$REF" > "$WORK_DIR/.compose-ref"; fi
-log "Ready ($REF)."
-
-# ── 5. Launch MCP server — only this writes to stdout ─────────────────────────
 # --add-host maps host.docker.internal to the host gateway. On Docker Desktop
 # (macOS/Windows) it already resolves; on Linux Docker Engine it does not unless
 # mapped explicitly, so the server couldn't reach Redis/Gemma on the host there.
@@ -181,6 +144,9 @@ CONTAINER_ARGS=(
   --add-host=host.docker.internal:host-gateway
   "${NETWORK_ARGS[@]}"
   "${SOCKET_MOUNT_ARGS[@]}"
+)
+
+SESSION_ENV=(
   -e REDIS_URL
   -e EMBED_URL
   -e EMBED_SOCKET
@@ -190,8 +156,8 @@ CONTAINER_ARGS=(
   -e EMBED_DIMENSION
 )
 
-broker_identity() {
-  local key_file="$WORK_DIR/.broker-key" candidate key digest
+broker_key() {
+  local key_file="$WORK_DIR/.broker-key" candidate key
   if [[ ! -e "$key_file" ]]; then
     candidate="$(mktemp "$WORK_DIR/.broker-key.XXXXXX")" || return 1
     if ! od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]' > "$candidate"; then
@@ -213,53 +179,127 @@ broker_identity() {
   key="$(cat "$key_file")" || return 1
   [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
 
-  local -a hash_command
-  if command -v sha256sum >/dev/null 2>&1; then
-    hash_command=(sha256sum)
-  else
-    hash_command=(shasum -a 256)
-  fi
-  # The private suffix and NUL separators hide credentials and preserve exact field boundaries.
-  digest="$(printf '%s\0' "$IMAGE" "$MODE" "${DOCKER_CONTEXT:-}" "${DOCKER_HOST:-}" \
-    "$(id -u)" "$(id -G)" "${REDIS_MEMORY_MCP_NETWORK:-}" "${REDIS_MEMORY_MCP_SOCKET_DIR:-}" \
-    "$REDIS_URL" "$EMBED_URL" "$EMBED_SOCKET" "$INDEX_NAME" "$NAMESPACE" \
-    "$CHUNK_MAX_TOKENS" "$EMBED_DIMENSION" "$key" | "${hash_command[@]}")" || return 1
-  printf '%s\n' "${digest%% *}"
+  printf '%s\n' "$key"
 }
 
-case "${REDIS_MEMORY_MCP_REUSE_PROCESS:-0}" in
-  0) exec docker run --rm -i "${CONTAINER_ARGS[@]}" "$IMAGE" ;;
-  1) ;;
-  *) log "REDIS_MEMORY_MCP_REUSE_PROCESS expects 0 or 1."; exit 1 ;;
-esac
-
-if [[ "$(docker image inspect --format '{{index .Config.Labels "io.github.sergesha.redis-memory-stdio-broker"}}' "$IMAGE")" != 1 ]]; then
-  log "The selected image does not support process reuse. Select a compatible release or unset REDIS_MEMORY_MCP_REUSE_PROCESS."
-  exit 1
-fi
-
-if ! identity="$(broker_identity)" || [[ ! "$identity" =~ ^[0-9a-f]{64}$ ]]; then
-  log "Could not derive a private reuse identity."
-  exit 1
-fi
-broker="redis-memory-mcp-stdio-$identity"
-label="io.github.sergesha.redis-memory-stdio-profile"
-deadline=$((SECONDS + 15))
-while (( SECONDS < deadline )); do
-  if state="$(docker container inspect --format '{{.Id}} {{.Config.Image}} {{index .Config.Labels "io.github.sergesha.redis-memory-stdio-profile"}} {{.State.Running}}' "$broker" 2>/dev/null)"; then
-    read -r container actual_image actual_identity running <<< "$state"
-    if [[ ! "$container" =~ ^[0-9a-f]{64}$ || "$actual_image" != "$IMAGE" || "$actual_identity" != "$identity" ]]; then
-      log "Existing reuse container does not match the requested profile."
-      exit 1
-    fi
-    if [[ "$running" == true ]] && docker exec "$container" python -m stdio_broker ready >/dev/null 2>&1; then
-      exec docker exec -i "$container" python -m stdio_broker attach
-    fi
-  elif docker run --rm -d --init --name "$broker" --label "$label=$identity" \
-    "${CONTAINER_ARGS[@]}" "$IMAGE" python -m stdio_broker serve >&2; then
-    continue
+digest_fields() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s\0' "$@" | sha256sum | cut -d' ' -f1
+  else
+    printf '%s\0' "$@" | shasum -a 256 | cut -d' ' -f1
   fi
-  sleep 0.2
-done
-log "The Redis Memory reuse container did not become ready."
-exit 1
+}
+
+reserve_broker() {
+  local state actual_image actual_profile running deadline
+  deadline=$((SECONDS + 15))
+  while (( SECONDS < deadline )); do
+    if state="$(docker container inspect --format '{{.Id}} {{.Config.Image}} {{index .Config.Labels "io.github.sergesha.redis-memory-stdio-profile"}} {{.State.Running}}' "$broker" 2>/dev/null)"; then
+      read -r container actual_image actual_profile running <<< "$state"
+      if [[ ! "$container" =~ ^[0-9a-f]{64}$ || "$actual_image" != "$IMAGE" || "$actual_profile" != "$profile" ]]; then
+        log "The broker slot is occupied by a different image, network, mount or launcher identity. Close its sessions and allow it to exit, or set REDIS_MEMORY_MCP_REUSE_PROCESS=0."
+        return 1
+      fi
+      if [[ "$running" == true ]] && docker exec "$container" python -m stdio_broker ready >/dev/null 2>&1; then
+        return 0
+      fi
+    elif docker run --rm -d --init --name "$broker" --label "$label=$profile" \
+      "${CONTAINER_ARGS[@]}" "$IMAGE" python -m stdio_broker serve >&2; then
+      continue
+    fi
+    sleep 0.2
+  done
+  log "The Redis Memory broker did not become ready."
+  return 1
+}
+
+acquire_backend_lease() {
+  local lease_dir reply
+  lease_dir="$(mktemp -d "$WORK_DIR/.backend-lease.XXXXXX")"
+  mkfifo "$lease_dir/granted"
+  # fd 3 holds the client's stdin open. The private FIFO carries only the
+  # grant; this works on Bash 3.2 and needs no host flock/Python dependency.
+  exec 3> >(docker exec -i "$container" python -m stdio_broker backend-lease > "$lease_dir/granted")
+  IFS= read -r reply < "$lease_dir/granted" || reply=""
+  rm -f "$lease_dir/granted"
+  rmdir "$lease_dir"
+  if [[ "$reply" != locked ]]; then
+    log "The Redis Memory broker did not grant the dedicated backend lease."
+    return 1
+  fi
+}
+
+if [[ "$REUSE" == 1 ]]; then
+  if [[ "$(docker image inspect --format '{{index .Config.Labels "io.github.sergesha.redis-memory-stdio-broker"}}' "$IMAGE")" != 2 ]]; then
+    log "The selected image predates session-aware reuse. Select a current release or set REDIS_MEMORY_MCP_REUSE_PROCESS=0."
+    exit 1
+  fi
+  if ! key="$(broker_key)"; then
+    log "Could not read or create the private installation key."
+    exit 1
+  fi
+  # The effective engine already owns the container name registry. Context
+  # aliases for the same daemon must resolve the same installation slot.
+  slot="$(digest_fields redis-memory-slot-v2 "$(id -u)" "$key")"
+  broker="redis-memory-mcp-stdio-v2-$slot"
+  label="io.github.sergesha.redis-memory-stdio-profile"
+  profile="$(digest_fields "$slot" "$IMAGE" "$NATIVE_PLATFORM" "$(id -G)" \
+    "${REDIS_MEMORY_MCP_NETWORK:-}" "${REDIS_MEMORY_MCP_SOCKET_DIR:-}")"
+  unset key
+  # Docker arbitrates concurrent claims. Check the winning profile before a
+  # dedicated launcher can reconfigure Redis or the embeddings backend.
+  reserve_broker
+  if [[ "$MODE" == dedicated ]]; then acquire_backend_lease; fi
+fi
+
+COMPOSE_FILE="$WORK_DIR/docker-compose.yaml"
+if [ "$MODE" = dedicated ]; then
+  INSTALLED_REF="$(cat "$WORK_DIR/.compose-ref" 2>/dev/null || true)"
+  if [ "$INSTALLED_REF" != "$REF" ] || [ ! -f "$COMPOSE_FILE" ]; then
+    temporary="$(mktemp "$WORK_DIR/compose.XXXXXX")"
+    trap 'rm -f "$temporary"' EXIT
+    curl -fsSL --connect-timeout 10 --max-time 60 "https://raw.githubusercontent.com/$REPO/$REF/redis-memory-mcp/docker-compose.yaml" -o "$temporary"
+    mv "$temporary" "$COMPOSE_FILE"
+    trap - EXIT
+  fi
+  compose=(docker compose -f "$COMPOSE_FILE")
+  if [ -f "$WORK_DIR/docker-compose.local.yaml" ]; then
+    compose+=(-f "$WORK_DIR/docker-compose.local.yaml")
+  fi
+  # Keep the qualified embeddings image and the host platform when a cached
+  # Compose file predates native selection. Preserve the existing storage mounts.
+  release_file="$WORK_DIR/docker-compose.release.yaml"
+  temporary="$(mktemp "$WORK_DIR/release.XXXXXX")"
+  trap 'rm -f "$temporary"' EXIT
+  # Expand the platform and release in each Compose process. Concurrent
+  # launchers can share this file without substituting each other's settings.
+  cat > "$temporary" <<'YAML'
+services:
+  redis:
+    platform: ${DOCKER_DEFAULT_PLATFORM:?Expected the container engine platform}
+  embeddings:
+    image: ${REDIS_MEMORY_EMBEDDINGS_IMAGE:?Expected the release image}
+    platform: ${DOCKER_DEFAULT_PLATFORM:?Expected the container engine platform}
+YAML
+  mv "$temporary" "$release_file"
+  trap - EXIT
+  compose+=(-f "$release_file")
+  backend_images="$("${compose[@]}" config --images redis embeddings)"
+  while IFS= read -r backend_image; do
+    ensure_native_image "$backend_image"
+  done <<< "$backend_images"
+  "${compose[@]}" up -d --no-build --pull missing --wait --wait-timeout 180 redis embeddings >&2
+else
+  log "Shared mode: using the existing backend."
+fi
+# Dedicated configuration is refreshed independently of shared bridge activation.
+printf '%s\n' "$REF" > "$REF_FILE"
+if [ "$MODE" = dedicated ]; then printf '%s\n' "$REF" > "$WORK_DIR/.compose-ref"; fi
+log "Ready ($REF)."
+
+if [[ "$REUSE" == 0 ]]; then
+  exec docker run --rm -i "${CONTAINER_ARGS[@]}" "${SESSION_ENV[@]}" "$IMAGE"
+fi
+# Release the lease before handing over stdin. Never replay a client stream.
+if [[ "$MODE" == dedicated ]]; then exec 3>&-; fi
+exec docker exec -i "${SESSION_ENV[@]}" "$container" python -m stdio_broker attach

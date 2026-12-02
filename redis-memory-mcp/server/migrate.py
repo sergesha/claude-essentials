@@ -15,7 +15,7 @@ import re
 import uuid
 
 import redis.asyncio as redis
-from embedding import Profile, Embedder
+from embedding import Embedder
 from memory_index import MemoryIndex, mapping, decode, UUID, identity
 
 LOCK = 'emb:migration-lock'
@@ -293,9 +293,9 @@ def main():
     if args.phase!='inspect' and (not args.manifest or not args.quiesced or not args.backup_verified or not args.backup):
         parser.error('Mutations/verification require --manifest --quiesced --backup FILE --backup-verified')
     async def run():
-        from memory_mcp import _scope, _BASE_INDEX, REDIS_URL, EMBED_URL, EMBED_SOCKET
-        profile=Profile.from_env();r=redis.from_url(REDIS_URL,protocol=2)
-        encoder=Embedder(profile,EMBED_URL,EMBED_SOCKET)
+        from memory_mcp import _scope, DEFAULT_SETTINGS as settings
+        profile=settings.profile;r=redis.from_url(settings.redis_url,protocol=2)
+        encoder=Embedder(profile,settings.embed_url,settings.embed_socket)
         try:
             areas={}
             if args.all:
@@ -304,9 +304,9 @@ def main():
                     if not sep or not UUID.fullmatch(mid) or not AREA.fullmatch(prefix):continue
                     if await r.type(key)!=b'hash' or not await r.hexists(key,'text'):continue
                     if ':scope:' in prefix:
-                        namespace,scope=prefix[3:-4].split(':scope:');index=f'{_BASE_INDEX}:scope:{namespace}:{scope.rstrip(":")}'
-                    elif prefix.startswith('ns:'):index=_BASE_INDEX+':'+prefix[3:-5]
-                    else:index=_BASE_INDEX
+                        namespace,scope=prefix[3:-4].split(':scope:');index=f'{settings.index}:scope:{namespace}:{scope.rstrip(":")}'
+                    elif prefix.startswith('ns:'):index=settings.index+':'+prefix[3:-5]
+                    else:index=settings.index
                     areas[prefix]=index
             else:
                 prefix,_,index=_scope(args.shared,args.scope);areas[prefix]=index
