@@ -26,15 +26,17 @@ class Profile:
     index_algorithm: str = 'FLAT'
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls, env=None):
+        if env is None:
+            env = os.environ
         try:
-            budget = int(os.getenv('CHUNK_MAX_TOKENS', '256'))
+            budget = int(env.get('CHUNK_MAX_TOKENS', '256'))
         except ValueError:
             raise ValueError('CHUNK_MAX_TOKENS must be an integer between 64 and 2048') from None
         if not 64 <= budget <= 2048:
             raise ValueError('CHUNK_MAX_TOKENS must be between 64 and 2048')
         try:
-            dimension = int(os.getenv('EMBED_DIMENSION', '256'))
+            dimension = int(env.get('EMBED_DIMENSION', '256'))
         except ValueError:
             raise ValueError('EMBED_DIMENSION must be 128, 256, 512 or 768') from None
         if dimension not in (128, 256, 512, 768):

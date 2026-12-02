@@ -10,73 +10,51 @@ TTL strategy (volatile-lru):
   - Unused facts expire after TTL → Redis evicts them under memory pressure
 """
 
-import re, struct, time, uuid, os
+import re, struct, time, uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import httpx
 import redis.asyncio as aio_redis
 from redis.exceptions import ResponseError
-from embedding import Profile, Embedder
-from memory_index import MemoryIndex
-
-PROFILE = Profile.from_env()
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 
-REDIS_URL    = os.getenv("REDIS_URL",    "redis://localhost:6379/0")
-EMBED_URL    = os.getenv("EMBED_URL",    "http://localhost:8082")
-# When set, embedding requests go over this Unix socket (e.g. a socat sidecar
-# proxying TEI's HTTP port) instead of resolving EMBED_URL's host/port --
-# httpx has no unix:// URL scheme, so this needs a real transport, not just an
-# env value. EMBED_URL is still used as the request's nominal URL (path only
-# matters; the transport intercepts the actual connection).
-EMBED_SOCKET = os.getenv("EMBED_SOCKET", "")
-TOP_K        = int(os.getenv("TOP_K",   "5"))
-DEFAULT_TTL  = int(os.getenv("DEFAULT_TTL", str(90 * 24 * 3600)))  # 90 days
+from embedding import Embedder
+from memory_index import MemoryIndex
+from session_settings import SessionSettings, environment
 
-# NAMESPACE isolates data on a shared Redis instance — e.g. several agents
-# pointed at the same REDIS_URL/EMBED_URL (one Redis Stack + one TEI service)
-# but each with its own NAMESPACE never see or overwrite each other's keys,
-# regardless of whether they pass `tags`. Tags remain a same-namespace
-# filter; NAMESPACE is the isolation boundary. Unset = previous global
-# behavior (single shared "mem:"/"kv:" keyspace, "idx:memories" index).
-NAMESPACE    = re.sub(r"[^a-zA-Z0-9_-]", "", os.getenv("NAMESPACE", "").strip())
-_BASE_INDEX  = os.getenv("INDEX_NAME", "idx:memories")
-_BASE_MEM, _BASE_KV = "mem:", "kv:"
-# Namespaced keys use "ns:{NAMESPACE}:mem:"/"...:kv:", NOT "mem:{NAMESPACE}:" —
-# deliberately not a string extension of _BASE_MEM/_BASE_KV. RediSearch's
-# FT.CREATE PREFIX match is a plain string-prefix test with no separator
-# awareness: "mem:agentA:x" *does* start with "mem:", so an index created
-# with PREFIX "mem:" would also pick up every namespace's keys once both the
-# base and a namespaced index exist side by side (confirmed live — the base
-# scope's mem_search returned another namespace's private entries). Prefixing
-# with "ns:{NAMESPACE}:" instead makes the two prefix sets disjoint in both
-# directions, so a key can only ever match one index.
-_OWN_MEM = f"ns:{NAMESPACE}:mem:" if NAMESPACE else _BASE_MEM
-_OWN_KV  = f"ns:{NAMESPACE}:kv:"  if NAMESPACE else _BASE_KV
-_OWN_INDEX = f"{_BASE_INDEX}:{NAMESPACE}" if NAMESPACE else _BASE_INDEX
-
+DEFAULT_SETTINGS = SessionSettings.parse(environment())
 _SCOPE_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
-def _scope(shared: bool, scope: str | None = None) -> tuple[str, str, str]:
-    """Choose the existing own/shared area, then an optional isolated subspace.
-
-    None preserves the original prefixes and index. A scope is relative to
-    the selected area: shared=True and an unset NAMESPACE both select the
-    same shared subspace. There is no traversal, fallback or global switch.
-    """
+def _scope(shared: bool, scope: str | None = None, settings=None) -> tuple[str, str, str]:
+    """Preserve disjoint legacy own/shared prefixes and their relative subspaces."""
+    if settings is None:
+        settings = DEFAULT_SETTINGS
+    namespace = "" if shared else settings.namespace
     if scope is not None:
         if not isinstance(scope, str) or not _SCOPE_RE.fullmatch(scope):
             raise ToolError("Invalid scope: expected 1-128 ASCII letters, digits, underscores or hyphens.")
-        namespace = "" if shared or not NAMESPACE else NAMESPACE
-        # Sibling prefixes: legacy mem:/kv: and ns:N:mem:/kv: cannot include
-        # subspaces, including when the selected namespace is empty.
         root = f"ns:{namespace}:scope:{scope}:"
-        return f"{root}mem:", f"{root}kv:", f"{_BASE_INDEX}:scope:{namespace}:{scope}"
-    if shared or not NAMESPACE:
-        return _BASE_MEM, _BASE_KV, _BASE_INDEX
-    return _OWN_MEM, _OWN_KV, _OWN_INDEX
+        return f"{root}mem:", f"{root}kv:", f"{settings.index}:scope:{namespace}:{scope}"
+    if namespace:
+        root = f"ns:{namespace}:"
+        return f"{root}mem:", f"{root}kv:", f"{settings.index}:{namespace}"
+    return "mem:", "kv:", settings.index
+
+
+def _settings(ctx):
+    return DEFAULT_SETTINGS if ctx is None else ctx.request_context.lifespan_context
+
+
+def create_server(settings, tools=None):
+    @asynccontextmanager
+    async def lifespan(server):
+        yield settings
+
+    return MCPServer("Redis Memory", tools=tools, lifespan=lifespan)
 
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -84,7 +62,7 @@ _HEX_PREFIX_RE = re.compile(r"^[0-9a-f]{1,8}$")
 _MAX_PREFIX_MATCHES = 10
 _MAX_SCAN_ROUNDS = 3
 
-mcp = MCPServer("Redis Memory")
+mcp = create_server(DEFAULT_SETTINGS)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -93,18 +71,18 @@ def _encode(v: list[float]) -> bytes:
     return struct.pack(f"{len(v)}f", *v)
 
 def _embed_client() -> httpx.AsyncClient:
-    if EMBED_SOCKET:
-        return httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=EMBED_SOCKET), timeout=30.0)
+    if DEFAULT_SETTINGS.embed_socket:
+        return httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=DEFAULT_SETTINGS.embed_socket), timeout=30.0)
     return httpx.AsyncClient(timeout=30.0)
 
 async def _embed(text: str) -> list[float]:
     async with _embed_client() as c:
-        r = await c.post(f"{EMBED_URL}/embed", json={"inputs": text})
+        r = await c.post(f"{DEFAULT_SETTINGS.embed_url}/embed", json={"inputs": text})
         r.raise_for_status()
         return r.json()[0]
 
-def _redis():
-    return aio_redis.from_url(REDIS_URL, decode_responses=False)
+def _redis(settings):
+    return aio_redis.from_url(settings.redis_url, decode_responses=False)
 
 async def _create_index(r, index: str, mem_prefix: str):
     await r.execute_command(
@@ -224,7 +202,7 @@ def _parse_search_results(raw):
 # ── KV tools ──────────────────────────────────────────────────────────────────
 
 @mcp.tool()
-async def kv_set(key: str, value: str, label: str = "", tags: str = "", ttl_days: int = 90, shared: bool = False, scope: str | None = None) -> str:
+async def kv_set(key: str, value: str, label: str = "", tags: str = "", ttl_days: int = 90, shared: bool = False, scope: str | None = None, *, ctx: Context = None) -> str:
     """Store a key/value fact — instant lookup, no embeddings.
     Use for discrete facts with a known name: config, settings, versions, names,
     non-secret connection info.
@@ -261,8 +239,9 @@ async def kv_set(key: str, value: str, label: str = "", tags: str = "", ttl_days
     Examples: kv_set('prod-db-host', 'db.internal:5432', label='Production DB host', tags='db')
               kv_set('user-language', 'Russian', label='User preferred language', ttl_days=365)
     """
-    _, kv_prefix, _ = _scope(shared, scope)
-    r = _redis()
+    settings = _settings(ctx)
+    _, kv_prefix, _ = _scope(shared, scope, settings)
+    r = _redis(settings)
     try:
         redis_key = f"{kv_prefix}{key}"
         safe_tags = ",".join(_sanitize_tag(t) for t in tags.split(",") if _sanitize_tag(t)) if tags else ""
@@ -285,7 +264,7 @@ async def kv_set(key: str, value: str, label: str = "", tags: str = "", ttl_days
 
 
 @mcp.tool()
-async def kv_get(key: str, shared: bool = False, scope: str | None = None) -> str:
+async def kv_get(key: str, shared: bool = False, scope: str | None = None, *, ctx: Context = None) -> str:
     """Retrieve a value by its exact key — O(1), instant, always consistent.
     Automatically refreshes the TTL on read, so frequently accessed facts never expire.
 
@@ -302,8 +281,9 @@ async def kv_get(key: str, shared: bool = False, scope: str | None = None) -> st
       same shared/scope on reads and deletes; no parent/sibling fallback.
       Secret random names grant access by possession; do not disclose them.
     """
-    _, kv_prefix, _ = _scope(shared, scope)
-    r = _redis()
+    settings = _settings(ctx)
+    _, kv_prefix, _ = _scope(shared, scope, settings)
+    r = _redis(settings)
     try:
         redis_key = f"{kv_prefix}{key}"
         data = await r.hgetall(redis_key)
@@ -329,7 +309,7 @@ async def kv_get(key: str, shared: bool = False, scope: str | None = None) -> st
 
 
 @mcp.tool()
-async def kv_delete(key: str, shared: bool = False, scope: str | None = None) -> str:
+async def kv_delete(key: str, shared: bool = False, scope: str | None = None, *, ctx: Context = None) -> str:
     """Delete a key/value entry by its exact key.
 
     Parameters:
@@ -342,8 +322,9 @@ async def kv_delete(key: str, shared: bool = False, scope: str | None = None) ->
       same shared/scope on reads and deletes; no parent/sibling fallback.
       Secret random names grant access by possession; do not disclose them.
     """
-    _, kv_prefix, _ = _scope(shared, scope)
-    r = _redis()
+    settings = _settings(ctx)
+    _, kv_prefix, _ = _scope(shared, scope, settings)
+    r = _redis(settings)
     try:
         deleted = await r.delete(f"{kv_prefix}{key}")
     finally:
@@ -352,7 +333,7 @@ async def kv_delete(key: str, shared: bool = False, scope: str | None = None) ->
 
 
 @mcp.tool()
-async def kv_list(tag: str = "", pattern: str = "", shared: bool = False, scope: str | None = None) -> str:
+async def kv_list(tag: str = "", pattern: str = "", shared: bool = False, scope: str | None = None, *, ctx: Context = None) -> str:
     """List stored key/value entries with their TTL.
 
     Parameters:
@@ -366,8 +347,9 @@ async def kv_list(tag: str = "", pattern: str = "", shared: bool = False, scope:
       same shared/scope on reads and deletes; no parent/sibling fallback.
       Secret random names grant access by possession; do not disclose them.
     """
-    _, kv_prefix, _ = _scope(shared, scope)
-    r = _redis()
+    settings = _settings(ctx)
+    _, kv_prefix, _ = _scope(shared, scope, settings)
+    r = _redis(settings)
     try:
         glob = f"{kv_prefix}{pattern}*" if pattern else f"{kv_prefix}*"
         keys = [k async for k in r.scan_iter(glob, count=200)]
@@ -397,7 +379,7 @@ async def kv_list(tag: str = "", pattern: str = "", shared: bool = False, scope:
 # ── Semantic Memory tools ─────────────────────────────────────────────────────
 
 @mcp.tool()
-async def mem_save(text: str, label: str = "", code: str = "", tags: str = "", ttl_days: int = 90, shared: bool = False, scope: str | None = None) -> str:
+async def mem_save(text: str, label: str = "", code: str = "", tags: str = "", ttl_days: int = 90, shared: bool = False, scope: str | None = None, *, ctx: Context = None) -> str:
     """Save a fact to semantic memory with a vector embedding for similarity search.
     Use for knowledge that needs to be found by meaning: decisions, patterns, context, docs.
 
@@ -424,15 +406,16 @@ async def mem_save(text: str, label: str = "", code: str = "", tags: str = "", t
 
     Returns the memory ID (use mem_delete to remove it).
     """
-    mem_prefix, _, index = _scope(shared, scope)
+    settings = _settings(ctx)
+    mem_prefix, _, index = _scope(shared, scope, settings)
     if ttl_days < 0:
         raise ToolError('ttl_days cannot be negative')
     mid = str(uuid.uuid4())
     safe_tags = ",".join(_sanitize_tag(t) for t in tags.split(",") if _sanitize_tag(t)) if tags else ""
-    r = _redis()
-    encoder = Embedder(PROFILE, EMBED_URL, EMBED_SOCKET)
+    r = _redis(settings)
+    encoder = Embedder(settings.profile, settings.embed_url, settings.embed_socket)
     try:
-        store = MemoryIndex(r, mem_prefix, index, PROFILE)
+        store = MemoryIndex(r, mem_prefix, index, settings.profile)
         await store.ensure(create=True)
         vectors = await encoder.record(text, label, code)
         fields = {'text': text, 'label': label, 'code': code, 'tags': safe_tags,
@@ -453,7 +436,7 @@ async def mem_save(text: str, label: str = "", code: str = "", tags: str = "", t
 
 
 @mcp.tool()
-async def mem_search(query: str, tags: str = "", top_k: int = 5, shared: bool = False, scope: str | None = None) -> str:
+async def mem_search(query: str, tags: str = "", top_k: int = 5, shared: bool = False, scope: str | None = None, *, ctx: Context = None) -> str:
     """Search semantic memory by meaning — finds relevant facts even without exact word matches.
     Automatically refreshes TTL for every result, so popular memories never expire.
 
@@ -474,11 +457,12 @@ async def mem_search(query: str, tags: str = "", top_k: int = 5, shared: bool = 
     Call at the start of conversations to load relevant context.
     Results show similarity %, TTL remaining, tags, and memory ID.
     """
-    mem_prefix, _, index = _scope(shared, scope)
-    r = _redis()
-    encoder = Embedder(PROFILE, EMBED_URL, EMBED_SOCKET)
+    settings = _settings(ctx)
+    mem_prefix, _, index = _scope(shared, scope, settings)
+    r = _redis(settings)
+    encoder = Embedder(settings.profile, settings.embed_url, settings.embed_socket)
     try:
-        store = MemoryIndex(r, mem_prefix, index, PROFILE)
+        store = MemoryIndex(r, mem_prefix, index, settings.profile)
         if not await store.ensure():
             return "No memories found."
         tag_filter = "|".join(_escape_tag(_sanitize_tag(t)) for t in tags.split(",") if _sanitize_tag(t)) if tags else ""
@@ -502,7 +486,7 @@ async def mem_search(query: str, tags: str = "", top_k: int = 5, shared: bool = 
 
 
 @mcp.tool()
-async def mem_list(limit: int = 20, tag: str = "", shared: bool = False, scope: str | None = None) -> str:
+async def mem_list(limit: int = 20, tag: str = "", shared: bool = False, scope: str | None = None, *, ctx: Context = None) -> str:
     """Browse semantic memories sorted by recency with TTL info.
 
     Parameters:
@@ -516,10 +500,11 @@ async def mem_list(limit: int = 20, tag: str = "", shared: bool = False, scope: 
       same shared/scope on reads and deletes; no parent/sibling fallback.
       Secret random names grant access by possession; do not disclose them.
     """
-    mem_prefix, _, index = _scope(shared, scope)
-    r = _redis()
+    settings = _settings(ctx)
+    mem_prefix, _, index = _scope(shared, scope, settings)
+    r = _redis(settings)
     try:
-        store = MemoryIndex(r, mem_prefix, index, PROFILE)
+        store = MemoryIndex(r, mem_prefix, index, settings.profile)
         # Listing canonical data remains possible before migration, without embeddings.
         if await r.exists(store.state):
             await store.ensure()
@@ -547,7 +532,7 @@ async def mem_list(limit: int = 20, tag: str = "", shared: bool = False, scope: 
 
 
 @mcp.tool()
-async def mem_delete(memory_id: str, shared: bool = False, scope: str | None = None) -> str:
+async def mem_delete(memory_id: str, shared: bool = False, scope: str | None = None, *, ctx: Context = None) -> str:
     """Permanently delete a semantic memory by its ID.
 
     Parameters:
@@ -560,16 +545,17 @@ async def mem_delete(memory_id: str, shared: bool = False, scope: str | None = N
       same shared/scope on reads and deletes; no parent/sibling fallback.
       Secret random names grant access by possession; do not disclose them.
     """
-    mem_prefix, _, index = _scope(shared, scope)
+    settings = _settings(ctx)
+    mem_prefix, _, index = _scope(shared, scope, settings)
     memory_id = memory_id.strip().lower()
     is_full_uuid = bool(_UUID_RE.match(memory_id))
 
     if not is_full_uuid and not _HEX_PREFIX_RE.match(memory_id):
         return "Invalid memory ID: expected full UUID or short hex prefix (1-8 chars)."
 
-    r = _redis()
+    r = _redis(settings)
     try:
-        store = MemoryIndex(r, mem_prefix, index, PROFILE)
+        store = MemoryIndex(r, mem_prefix, index, settings.profile)
         if not await store.ensure():
             return f"Not found: '{memory_id}'"
         if is_full_uuid:
@@ -606,7 +592,7 @@ async def mem_delete(memory_id: str, shared: bool = False, scope: str | None = N
 # ── Unified search ────────────────────────────────────────────────────────────
 
 @mcp.tool()
-async def search(query: str, tags: str = "", top_k: int = 5, shared: bool = False, scope: str | None = None) -> str:
+async def search(query: str, tags: str = "", top_k: int = 5, shared: bool = False, scope: str | None = None, *, ctx: Context = None) -> str:
     """Search both key-value and semantic memory within one selected area.
     Use this as the default search tool. Combines results from both stores.
 
@@ -626,11 +612,12 @@ async def search(query: str, tags: str = "", top_k: int = 5, shared: bool = Fals
 
     Returns kv matches (by key/value substring) + semantic matches (by meaning), clearly separated.
     """
-    _, kv_prefix, _ = _scope(shared, scope)
+    settings = _settings(ctx)
+    _, kv_prefix, _ = _scope(shared, scope, settings)
     parts = []
 
     # 1. Search kv by substring in key and value
-    r = _redis()
+    r = _redis(settings)
     try:
         kv_results = []
         q_lower = query.lower()
@@ -662,7 +649,7 @@ async def search(query: str, tags: str = "", top_k: int = 5, shared: bool = Fals
         parts.append("── Key-Value matches ──\n" + "\n".join(kv_results))
 
     # 2. Semantic search
-    mem_result = await mem_search(query=query, tags=tags, top_k=top_k, shared=shared, scope=scope)
+    mem_result = await mem_search(query=query, tags=tags, top_k=top_k, shared=shared, scope=scope, ctx=ctx)
     if mem_result and mem_result != "No memories found.":
         parts.append("── Semantic matches ──\n" + mem_result)
 
@@ -673,6 +660,11 @@ async def search(query: str, tags: str = "", top_k: int = 5, shared: bool = Fals
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
+
+def session_server(settings):
+    # Tool schemas are compiled once. SDK sessions and lifespans belong to each connection.
+    return create_server(settings, mcp._tool_manager.list_tools())
+
 
 def main():
     mcp.run(transport="stdio")

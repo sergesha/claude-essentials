@@ -19,8 +19,8 @@
     "reuse_process": {
       "type": "string",
       "title": "Reuse MCP process",
-      "description": "Set to 1 to share a local MCP process between identical launch configurations (default 0).",
-      "default": "0"
+      "description": "Use one local MCP process across client namespaces (default 1). Set to 0 for a separate process.",
+      "default": "1"
     },
     "redis_url": {
       "type": "string",

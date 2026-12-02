@@ -5,6 +5,7 @@ Only synthetic keys and indexes belonging to these fixtures are deleted.
 """
 
 import asyncio
+from dataclasses import replace
 import importlib.util
 import inspect
 import os
@@ -41,13 +42,20 @@ TOOLS = {
 
 
 def configure(monkeypatch, namespace, base=""):
-    monkeypatch.setattr(server, "NAMESPACE", namespace)
-    monkeypatch.setattr(server, "_BASE_MEM", f"{base}mem:")
-    monkeypatch.setattr(server, "_BASE_KV", f"{base}kv:")
-    monkeypatch.setattr(server, "_BASE_INDEX", f"idx:{base}memories")
-    monkeypatch.setattr(server, "_OWN_MEM", f"ns:{namespace}:mem:" if namespace else f"{base}mem:")
-    monkeypatch.setattr(server, "_OWN_KV", f"ns:{namespace}:kv:" if namespace else f"{base}kv:")
-    monkeypatch.setattr(server, "_OWN_INDEX", f"idx:{base}memories:{namespace}" if namespace else f"idx:{base}memories")
+    monkeypatch.setattr(server, "DEFAULT_SETTINGS", replace(
+        server.DEFAULT_SETTINGS, namespace=namespace, index=f"idx:{base}memories"
+    ))
+    if base:
+        # Keep shared unscoped fixtures separate from all other test runs.
+        area = server._scope
+
+        def test_area(shared, scope=None, settings=None):
+            mem, kv, index = area(shared, scope, settings)
+            if mem == "mem:":
+                return base + mem, base + kv, index
+            return mem, kv, index
+
+        monkeypatch.setattr(server, "_scope", test_area)
 
 
 @pytest.mark.parametrize("name", TOOLS)
@@ -153,7 +161,7 @@ async def test_outside_search_results_are_rejected_without_refreshing_ttl(monkey
         async def keys(*a, **kw):yield b'outside:mem:id'
         client.scan_iter = keys
         client.exists.return_value = False
-        monkeypatch.setattr(server, '_redis', lambda:client)
+        monkeypatch.setattr(server, '_redis', lambda settings:client)
         with pytest.raises(server.ToolError, match='outside'):
             await server.mem_list(scope='test')
         client.ttl.assert_not_awaited()
@@ -168,7 +176,7 @@ async def backend(monkeypatch):
     namespace = f"scope_test_{fixture_id}"
     base = f"scope_test_{fixture_id}:"
     configure(monkeypatch, namespace, base)
-    monkeypatch.setattr(server, "_redis", lambda: redis.from_url(url, decode_responses=False))
+    monkeypatch.setattr(server, "_redis", lambda settings: redis.from_url(url, decode_responses=False))
 
     async def embedding(text):
         return [1.0] + [0.0] * 767
@@ -269,7 +277,7 @@ async def test_shared_scope_matches_empty_namespace_and_survives_parallel_calls(
     )
     assert "own-a" in await server.kv_get("status", scope=a)
     assert "own-b" in await server.kv_get("status", scope=b)
-    monkeypatch.setattr(server, "NAMESPACE", "")
+    monkeypatch.setattr(server, "DEFAULT_SETTINGS", replace(server.DEFAULT_SETTINGS, namespace=""))
     assert "shared-a" in await server.kv_get("status", scope=a)
     assert "shared-a" in await server.kv_get("status", scope=a, shared=True)
 

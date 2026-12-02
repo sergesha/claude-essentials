@@ -12,7 +12,7 @@ async def test_mcp_saves_chunked_parent_lists_and_deletes(monkeypatch):
     server=importlib.import_module('memory_mcp')
     prefix='ns:integration_'+uuid.uuid4().hex+':'
     monkeypatch.setattr(server,'_scope',lambda *args:(prefix+'mem:',prefix+'kv:',prefix+'idx'))
-    monkeypatch.setattr(server,'_redis',lambda:redis.from_url(url))
+    monkeypatch.setattr(server,'_redis',lambda settings:redis.from_url(url))
     class Encoder:
         def __init__(self,*a,**kw):pass
         async def record(self,*a):return [struct.pack('<256f',1,*([0]*255))]*3

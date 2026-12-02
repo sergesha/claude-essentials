@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class LauncherTests(unittest.TestCase):
     def run_launcher(self, mode='shared', fail_pull=False, cached=False, lookup_fails=False, ref=None, shell="bash",
                      reuse="0", scenario="", namespace="same-namespace", host="linux/arm64",
-                     cached_platform="linux/arm64"):
+                     cached_platform="linux/arm64", extra_env=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin = root / 'bin'; bin.mkdir()
@@ -41,7 +41,7 @@ else:
  if a[:2]==['image','inspect'] and '--format' in a:
   template=a[a.index('--format')+1]
   if 'stdio-broker' in template:
-   print('0' if os.environ['SCENARIO']=='unsupported' else '1')
+   print('1' if os.environ['SCENARIO']=='unsupported' else '2')
   elif '.Architecture' in template:
    calls=[json.loads(line) for line in Path(os.environ['CALLS']).read_text().splitlines()]
    pulled=any(call[:2]==['docker','pull'] and call[-1]==a[-1] for call in calls)
@@ -66,6 +66,9 @@ else:
   if os.environ['SCENARIO']=='mismatch':identity='b'*64
   state.write_text('c'*64+' '+a[-5]+' '+identity+' true')
   if os.environ['SCENARIO']=='race':sys.exit(125)
+ if a[0]=='exec' and a[-1]=='backend-lease':
+  print('locked', flush=True)
+  sys.stdin.buffer.read(1)
  if a[0]=='exec' and a[-1]=='ready' and os.environ['SCENARIO']=='expired':
   expiry=state.with_name('expired')
   if not expiry.exists():
@@ -82,6 +85,8 @@ else:
                  'NAMESPACE':namespace,'CHUNK_MAX_TOKENS':'256','EMBED_DIMENSION':'256',
                  'REDIS_MEMORY_MCP_REUSE_PROCESS':reuse, 'SCENARIO':scenario,
                  'HOST_PLATFORM':host, 'CACHED_PLATFORM':cached_platform}
+            if reuse is None:env.pop('REDIS_MEMORY_MCP_REUSE_PROCESS')
+            env.update(extra_env or {})
             env.pop('REDIS_MEMORY_MCP_REF',None)
             if ref is not None:env['REDIS_MEMORY_MCP_REF']=ref
             result=subprocess.run([shell,str(ROOT/'start.sh')],env=env,capture_output=True,text=True,timeout=25)
@@ -161,11 +166,15 @@ else:
                 docker = [call[1:] for call in calls if call[0] == "docker"]
                 run, = (call for call in docker if call[0] == "run")
                 self.assertEqual(run[-4:], ["python", "-m", "stdio_broker", "serve"])
-                self.assertIn("CHUNK_MAX_TOKENS", run)
-                self.assertIn("EMBED_DIMENSION", run)
+                attach, = (call for call in docker if call[-1] == "attach")
+                for name in ("REDIS_URL", "EMBED_URL", "EMBED_SOCKET", "NAMESPACE", "INDEX_NAME",
+                             "CHUNK_MAX_TOKENS", "EMBED_DIMENSION"):
+                    self.assertNotIn(name, run)
+                    self.assertIn(name, attach)
+                self.assertEqual(attach[:2], ["exec", "-i"])
+                self.assertEqual(attach[-5:], ["c" * 64, "python", "-m", "stdio_broker", "attach"])
                 self.assertNotIn("-p", run)
                 self.assertNotIn("same-namespace", run)
-                self.assertIn(["exec", "-i", "c" * 64, "python", "-m", "stdio_broker", "attach"], docker)
                 self.assertFalse(any(call[:2] == ["rm", "-f"] for call in docker))
                 self.assertEqual(result.stdout, "")
 
@@ -183,14 +192,40 @@ else:
         self.assertEqual(sum(call[0] == "run" for call in docker), 2)
         self.assertEqual([call[-1] for call in docker if call[0] == "exec"], ["ready", "ready", "attach"])
 
-    def test_reuse_identity_covers_namespace(self):
-        def identity(namespace):
-            result, calls = self.run_launcher(reuse="1", namespace=namespace)
+    def test_default_slot_and_container_profile_separate_session_settings(self):
+        def identity(namespace, extra_env=None):
+            result, calls = self.run_launcher(reuse=None, namespace=namespace, extra_env=extra_env)
             self.assertEqual(result.returncode, 0, result.stderr)
             run, = (call for call in calls if call[:2] == ["docker", "run"])
-            return run[run.index("--name") + 1]
+            self.assertNotIn("private-credential", str(calls) + result.stderr)
+            return run[run.index("--name") + 1], run[run.index("--label") + 1]
 
-        self.assertEqual(identity("one"), identity("one"))
-        self.assertNotEqual(identity("one"), identity("two"))
+        baseline = identity("one")
+        self.assertEqual(baseline, identity("two", {
+            "REDIS_URL": "redis://user:private-credential@example:6379/1",
+            "EMBED_URL": "http://elsewhere", "INDEX_NAME": "idx:two",
+            "EMBED_DIMENSION": "128", "CHUNK_MAX_TOKENS": "64",
+            "DOCKER_CONTEXT": "same-engine-alias",
+        }))
+        mounted = identity("one", {"REDIS_MEMORY_MCP_SOCKET_DIR": "/private/sockets"})
+        self.assertEqual(baseline[0], mounted[0])
+        self.assertNotEqual(baseline[1], mounted[1])
+        manifest = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())
+        self.assertEqual(manifest["userConfig"]["reuse_process"]["default"], "1")
+
+    def test_dedicated_default_acquires_lease_before_compose(self):
+        result, calls = self.run_launcher(mode="dedicated", reuse=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lease, = (i for i, call in enumerate(calls) if call[-1] == "backend-lease")
+        compose = [i for i, call in enumerate(calls) if call[:2] == ["docker", "compose"]]
+        self.assertTrue(compose)
+        self.assertLess(lease, min(compose))
+
+    def test_incompatible_dedicated_launch_fails_before_backend_changes(self):
+        for scenario in ("mismatch", "unsupported"):
+            result, calls = self.run_launcher(mode="dedicated", reuse=None, scenario=scenario)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("REDIS_MEMORY_MCP_REUSE_PROCESS=0", result.stderr)
+            self.assertFalse(any(call[:2] == ["docker", "compose"] for call in calls))
 
 if __name__=='__main__':unittest.main()
