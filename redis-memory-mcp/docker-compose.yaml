@@ -8,7 +8,9 @@
 # separately.
 services:
   redis:
-    image: redis:8-alpine
+    # Older launchers still reconcile Redis from this file. Require an
+    # explicit backend choice before they can apply the Redis 8 configuration.
+    image: ${REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE:?Select Redis explicitly before provisioning a backend}
     container_name: redis-stack
     ports:
       - "6379:6379"

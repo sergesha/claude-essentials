@@ -62,7 +62,7 @@ class ImageDeliveryTests(unittest.TestCase):
         base = yaml.safe_load((ROOT / 'docker-compose.yaml').read_text())
         acl = yaml.safe_load((ROOT / 'docker-compose.acl.yaml').read_text())
         redis = base['services']['redis']
-        self.assertEqual(redis['image'], 'redis:8-alpine')
+        self.assertTrue(redis['image'].startswith('${REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE:?'))
         config, = redis['configs']
         self.assertEqual(redis['command'], ['redis-server', config['target']])
         self.assertEqual(acl['services']['redis']['command'],
@@ -71,6 +71,23 @@ class ImageDeliveryTests(unittest.TestCase):
             'save 900 1', 'save 300 10', 'appendonly yes', 'appendfsync everysec',
             'maxmemory 2gb', 'maxmemory-policy volatile-lru',
         ])
+
+    def test_release_compose_refuses_an_implicit_redis_image(self):
+        import os
+        import shutil
+
+        if not shutil.which('docker'):
+            self.skipTest('Docker Compose CLI is required to resolve the release recipe')
+        command = ['docker', 'compose', '--env-file', os.devnull, '-f',
+                   str(ROOT / 'docker-compose.yaml'), 'config', '--images', 'redis', 'embeddings']
+        env = os.environ.copy()
+        env.pop('REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE', None)
+        refused = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE', refused.stderr)
+        env['REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE'] = 'redis:8-alpine'
+        resolved = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30, check=True)
+        self.assertIn('redis:8-alpine', resolved.stdout.splitlines())
 
     def test_publisher_waits_for_all_candidates(self):
         # Parse workflow structure when PyYAML is available in the CI test environment.

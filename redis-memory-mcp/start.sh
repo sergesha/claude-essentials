@@ -240,6 +240,60 @@ acquire_backend_lease() {
   fi
 }
 
+ensure_dedicated_redis() {
+  local redis_id state deadline redis_image
+  redis_id="$("${compose[@]}" ps --all --quiet redis)"
+  if [[ -n "$redis_id" ]]; then
+    if [[ ! "$redis_id" =~ ^[a-f0-9]{12,64}$ ]]; then
+      log "Expected one existing Redis container for this Compose project."
+      return 1
+    fi
+    state="$(docker container inspect --format '{{.State.Running}}' "$redis_id")"
+    case "$state" in
+      false) docker start "$redis_id" >&2 ;;
+      true) ;;
+      *) log "Could not determine whether the existing Redis container is running."; return 1 ;;
+    esac
+    # Starting the existing container retains its image, command and mounts.
+    deadline=$((SECONDS + 180))
+    while (( SECONDS < deadline )); do
+      state="$(docker container inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$redis_id")"
+      case "$state" in
+        healthy|running) return 0 ;;
+        starting|restarting) sleep 1 ;;
+        *) break ;;
+      esac
+    done
+    log "The existing Redis container is not ready. Inspect it before restarting the launcher."
+    return 1
+  fi
+
+  # With no surviving container, neither a release cache nor a local override
+  # establishes what Redis version last owned a data directory.
+  if [[ -e "$WORK_DIR/.compose-ref" || -e "$WORK_DIR/docker-compose.local.yaml" ]]; then
+    log "No Redis container found for this installation. Restore or provision its Redis backend explicitly before starting MCP."
+    return 1
+  fi
+  # Bind sources belong to the container engine, which may be on another host.
+  # Check the directory as it will actually be mounted by the Redis service.
+  if ! docker run --rm --network none --read-only --entrypoint python \
+      --mount "type=bind,source=$WORK_DIR,target=/deployment,readonly" "$IMAGE" -c '
+from pathlib import Path
+
+directory = Path("/deployment/redis_data")
+if directory.is_symlink() or (directory.exists() and
+        (not directory.is_dir() or next(directory.iterdir(), None) is not None)):
+    raise SystemExit(1)
+' >&2; then
+    log "Cannot verify an empty Redis data directory. Restore or provision its Redis backend explicitly before starting MCP."
+    return 1
+  fi
+
+  redis_image="$("${compose[@]}" config --images redis)"
+  ensure_native_image "$redis_image"
+  "${compose[@]}" up -d --no-deps --no-recreate --no-build --pull missing --wait --wait-timeout 180 redis >&2
+}
+
 if [[ "$CONTAINER_PER_SESSION" == 0 ]]; then
   if [[ "$(docker image inspect --format '{{index .Config.Labels "io.github.sergesha.redis-memory-stdio-broker"}}' "$IMAGE")" != 2 ]]; then
     log "The selected image predates session-aware reuse. Select a current release or set REDIS_MEMORY_MCP_CONTAINER_PER_SESSION=1."
@@ -265,6 +319,9 @@ fi
 
 COMPOSE_FILE="$WORK_DIR/docker-compose.yaml"
 if [ "$MODE" = dedicated ]; then
+  # Legacy launchers never provide this variable. In this launcher it is used
+  # to render the recipe, and applied to Redis only for a fresh installation.
+  export REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE=redis:8-alpine
   INSTALLED_REF="$(cat "$WORK_DIR/.compose-ref" 2>/dev/null || true)"
   if [ "$INSTALLED_REF" != "$REF" ] || [ ! -f "$COMPOSE_FILE" ]; then
     temporary="$(mktemp "$WORK_DIR/compose.XXXXXX")"
@@ -295,11 +352,10 @@ YAML
   mv "$temporary" "$release_file"
   trap - EXIT
   compose+=(-f "$release_file")
-  backend_images="$("${compose[@]}" config --images redis embeddings)"
-  while IFS= read -r backend_image; do
-    ensure_native_image "$backend_image"
-  done <<< "$backend_images"
-  "${compose[@]}" up -d --no-build --pull missing --wait --wait-timeout 180 redis embeddings >&2
+  ensure_dedicated_redis
+  embeddings_image="$("${compose[@]}" config --images embeddings)"
+  ensure_native_image "$embeddings_image"
+  "${compose[@]}" up -d --no-deps --no-build --pull missing --wait --wait-timeout 180 embeddings >&2
 else
   log "Shared mode: using the existing backend."
 fi
