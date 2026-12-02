@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.5.1...knowledge-atlas-v0.6.0) (2026-12-02)
+
+
+### Features
+
+* **knowledge-atlas:** manage native CLI versions at runtime ([#178](https://github.com/sergesha/claude-essentials/issues/178)) ([8f58e7d](https://github.com/sergesha/claude-essentials/commit/8f58e7d4b554635c9051347bca084311486e3155))
+
 ## [0.5.1](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.5.0...knowledge-atlas-v0.5.1) (2026-12-02)
 
 
