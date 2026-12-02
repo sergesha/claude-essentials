@@ -1,6 +1,7 @@
 name: knowledge-atlas
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "knowledge-atlas/**"
@@ -80,7 +81,7 @@ jobs:
           uv run --no-sync pytest -q tests/test_retained_ingest.py tests/test_type_decisions.py
 
   atlas-image:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
