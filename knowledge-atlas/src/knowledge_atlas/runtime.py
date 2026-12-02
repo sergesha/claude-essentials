@@ -286,6 +286,8 @@ def _build_runtime(config: RuntimeConfig, *, image_revision: str | None = None) 
     apply_patch('lance', lance_patch, sources[0])
     build_options = (['--config', 'profile.dev.package.lance-bitpacking.codegen-units=1']
                      if target == 'linux-arm64' else [])
+    if image_revision:
+        build_options += ['--config', 'profile.dev.strip="symbols"']
     cargo_messages = ['--message-format=json-render-diagnostics'] if image_revision else []
     run('terminusdb', [tools['cargo'], 'build', '--locked', *cargo_messages, '-p', 'terminusdb-dylib', '--lib',
                        *build_options], rust)

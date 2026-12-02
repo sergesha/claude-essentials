@@ -48,10 +48,11 @@ def assert_native_matrix(job):
 
 def test_release_uses_atlas_outputs_and_exact_checkout():
     release = workflow("release-please.yml")
-    assert set(release["on"]) == {"push"}
+    assert set(release["on"]) == {"push", "workflow_dispatch"}
     assert release["on"]["push"]["branches"] == ["main"]
     assert release["permissions"] == {"contents": "read"}
     jobs = release["jobs"]
+    assert jobs["release-please"]["if"] == "github.ref == 'refs/heads/main'"
     outputs = jobs["release-please"]["outputs"]
     assert {"atlas_created", "atlas_sha", "atlas_tag", "atlas_version"} <= outputs.keys()
     for key, name in {
@@ -79,15 +80,16 @@ def test_release_uses_atlas_outputs_and_exact_checkout():
     assert "GITHUB_SHA" not in gate.get("env", {})
 
 
-def test_pr_scans_candidate_without_push_permissions():
+def test_pushless_candidate_checks_support_pull_requests_and_manual_runs():
     checks = workflow("knowledge-atlas.yml")
     assert checks["permissions"] == {"contents": "read"}
     assert "pull_request_target" not in checks["on"]
+    assert "workflow_dispatch" in checks["on"]
     assert {
         "tools/image_security/**", ".github/actions/plugin-image-security/**",
     } <= set(checks["on"]["pull_request"]["paths"])
     job = checks["jobs"]["atlas-image"]
-    assert job["if"] == "github.event_name == 'pull_request'"
+    assert job["if"] == "github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'"
     assert_native_matrix(job)
     assert not job.get("permissions")
     for step in job["steps"]:

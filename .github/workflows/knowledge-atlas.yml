@@ -1,6 +1,7 @@
 name: knowledge-atlas
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "knowledge-atlas/**"
@@ -80,7 +81,7 @@ jobs:
           uv run --no-sync pytest -q tests/test_retained_ingest.py tests/test_type_decisions.py
 
   atlas-image:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -116,7 +117,8 @@ jobs:
           ATLAS_VERSION: ${{ steps.build.outputs.version }}
         run: |
           python3 knowledge-atlas/scripts/verify-release-image.py --local-id "$IMAGE_ID" --platform "$ATLAS_PLATFORM" \
-            --version "$ATLAS_VERSION" --revision "$GITHUB_SHA"
+            --version "$ATLAS_VERSION" --revision "$GITHUB_SHA" --check-providers
+          docker image inspect "$IMAGE_ID" --format 'Uncompressed image bytes: {{.Size}}'
       - uses: ./.github/actions/plugin-image-security
         with:
           producer: knowledge-atlas

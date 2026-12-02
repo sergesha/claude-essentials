@@ -212,6 +212,29 @@ def test_compiled_lance_tokenizer_redistributes_tantivy_attribution(tmp_path):
     assert 'Redistributions in binary form must reproduce the above copyright notice' in text
 
 
+def test_image_dependency_deduplication_preserves_different_files(tmp_path):
+    from pathlib import Path
+    import runpy
+
+    script = Path(__file__).resolve().parents[1] / 'docker/build-seed.py'
+    deduplicate = runpy.run_path(str(script))['deduplicate_python_dependencies']
+    application, native = tmp_path / 'application', tmp_path / 'native'
+    site = 'lib/python3.12/site-packages'
+    for base, content in ((application, 'left'), (native, 'rght')):
+        (base / site).mkdir(parents=True)
+        (base / site / 'same.py').write_text('shared')
+        (base / site / 'different.py').write_text(content)
+        (base / site / 'different-mode.py').write_text('shared')
+    (native / site / 'different-mode.py').chmod(0o700)
+
+    deduplicate(application, native)
+
+    assert (application / site / 'same.py').samefile(native / site / 'same.py')
+    assert (application / site / 'different.py').read_text() == 'left'
+    assert not (application / site / 'different.py').samefile(native / site / 'different.py')
+    assert not (application / site / 'different-mode.py').samefile(native / site / 'different-mode.py')
+
+
 def test_cargo_receipt_requires_compiled_bytes_for_both_shipped_outputs(tmp_path):
     import json
     import runpy

@@ -504,32 +504,50 @@ def test_explicit_build_overlay():
 @pytest.mark.parametrize(('provider', 'package', 'version'), [
     ('codex', '@openai/codex', '0.167.0'), ('claude', '@anthropic-ai/claude-code', '2.1.319')])
 def test_provider_login_acquires_verified_selected_cli(tmp_path, monkeypatch, provider, package, version):
+    import base64
+    import hashlib
+    import io
+    import tarfile
+
     module = deployment()
-    assert hasattr(module, 'ensure_provider'), 'login needs the selected vendor CLI'
-    npm = tmp_path / 'npm'
-    npm.write_text('#!' + sys.executable + '\n' + """import json, os, pathlib, sys
-assert sys.argv[1] == 'ci'
-lock = json.loads(pathlib.Path('package-lock.json').read_text())
-wrapper = lock['packages']['node_modules/' + os.environ['FIXTURE_PACKAGE']]
-assert wrapper['integrity'].startswith('sha512-')
-assert wrapper['version'] == os.environ['FIXTURE_VERSION']
-binary = pathlib.Path('node_modules/.bin') / os.environ['FIXTURE_PROVIDER']
-binary.parent.mkdir(parents=True)
-binary.write_text('#!/bin/sh\\necho ' + wrapper['version'] + '\\n')
-binary.chmod(0o755)
-""")
-    npm.chmod(0o755)
-    monkeypatch.setenv('PATH', str(tmp_path) + os.pathsep + os.defpath)
-    monkeypatch.setenv('FIXTURE_PACKAGE', package)
-    monkeypatch.setenv('FIXTURE_VERSION', version)
-    monkeypatch.setenv('FIXTURE_PROVIDER', provider)
+    archive = io.BytesIO()
+    filename = ('package/vendor/aarch64-unknown-linux-musl/bin/codex' if provider == 'codex'
+                else 'package/claude')
+    script = f'#!/bin/sh\necho {version}\n'.encode()
+    with tarfile.open(fileobj=archive, mode='w:gz') as package_archive:
+        member = tarfile.TarInfo(filename)
+        member.mode = 0o755
+        member.size = len(script)
+        package_archive.addfile(member, io.BytesIO(script))
+    integrity = base64.b64encode(hashlib.sha512(archive.getvalue()).digest()).decode('ascii')
+    recipe = tmp_path / 'docker/providers' / provider
+    recipe.mkdir(parents=True)
+    upstream = json.loads((PACKAGE / 'docker/providers' / provider / 'package-lock.json').read_text())
+    artifact = upstream['packages'][f'node_modules/{package}-linux-arm64']
+    assert artifact['version'].startswith(version)
+    artifact['integrity'] = 'sha512-' + integrity
+    (recipe / 'package-lock.json').write_text(json.dumps(upstream))
+    (recipe / 'package.json').write_text(json.dumps({'dependencies': {package: version}}))
+    monkeypatch.setattr(module, 'PACKAGE', tmp_path)
+    monkeypatch.setattr(module.sys, 'platform', 'linux')
+    monkeypatch.setattr(module.platform, 'machine', lambda: 'aarch64')
+    downloads = []
+
+    def download(url, timeout):
+        downloads.append(url)
+        return io.BytesIO(archive.getvalue() if len(downloads) > 1 else b'corrupt archive')
+
+    monkeypatch.setattr(module.urllib.request, 'urlopen', download)
     volume = tmp_path / 'volume'
     volume.mkdir()
+    with pytest.raises(ValueError, match='locked integrity check'):
+        module.ensure_provider(volume, provider)
+    assert not (volume / 'providers' / provider).exists()
     binary = module.ensure_provider(volume, provider)
     assert binary.is_relative_to(volume)
     assert subprocess.check_output([binary, '--version'], text=True).strip() == version
-    npm.unlink()
     assert module.ensure_provider(volume, provider) == binary
+    assert downloads == [artifact['resolved'], artifact['resolved']]
     assert not (volume / 'providers' / ('claude' if provider == 'codex' else 'codex')).exists()
 
 

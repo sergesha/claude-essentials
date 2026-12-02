@@ -59,13 +59,24 @@ with tempfile.TemporaryDirectory() as temporary:
                     process.kill()
 """
 
+PROVIDER_CHECK = """
+from pathlib import Path
+from runpy import run_path
+import tempfile
+
+deployment = run_path('/opt/knowledge-atlas/docker/entrypoint.py')
+with tempfile.TemporaryDirectory() as runtime:
+    for name in ('codex', 'claude'):
+        deployment['ensure_provider'](Path(runtime), name)
+"""
+
 
 def docker(config, *args, timeout=90):
     command = ["docker", "--config", str(config), *args]
     return subprocess.run(command, capture_output=True, text=True, check=True, timeout=timeout).stdout
 
 
-def verify(image, version, revision, *, platform="linux/arm64", local=False):
+def verify(image, version, revision, *, platform="linux/arm64", local=False, check_providers=False):
     if platform not in PLATFORMS:
         raise ValueError("unsupported image platform")
     expected_ref = DIGEST if local else re.escape(REGISTRY) + "@" + DIGEST
@@ -100,6 +111,9 @@ def verify(image, version, revision, *, platform="linux/arm64", local=False):
         ))
         if handshake.get("application_version") != version:
             raise ValueError("authenticated application version mismatch")
+        if check_providers:
+            docker(config, "run", "--rm", "--pull=never", "--platform", platform,
+                   "--entrypoint", PYTHON, image, "-c", PROVIDER_CHECK, timeout=300)
         return {
             "image": image, "config_id": config_id, "version": version,
             "revision": revision, "platform": platform,
@@ -114,10 +128,12 @@ def main(argv=None):
     parser.add_argument("--platform", choices=PLATFORMS, default="linux/arm64")
     parser.add_argument("--version", required=True)
     parser.add_argument("--revision", required=True)
+    parser.add_argument("--check-providers", action="store_true", help="Download and verify both pinned native CLIs")
     args = parser.parse_args(argv)
     try:
         result = verify(args.image or args.local_id, args.version, args.revision,
-                        platform=args.platform, local=args.local_id is not None)
+                        platform=args.platform, local=args.local_id is not None,
+                        check_providers=args.check_providers)
     except subprocess.CalledProcessError as error:
         print(f"Atlas image verification failed: {(error.stderr or str(error)).strip()}", file=sys.stderr)
         return 1
