@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.1](https://github.com/sergesha/claude-essentials/compare/redis-memory-mcp-v0.14.0...redis-memory-mcp-v0.14.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **redis-memory-mcp:** name the container per session option ([#170](https://github.com/sergesha/claude-essentials/issues/170)) ([d74d969](https://github.com/sergesha/claude-essentials/commit/d74d969ef8122113213b9714bdf73ba21677769d))
+
 ## [0.14.0](https://github.com/sergesha/claude-essentials/compare/redis-memory-mcp-v0.13.0...redis-memory-mcp-v0.14.0) (2026-12-02)
 
 

@@ -26,7 +26,7 @@ services:
     restart: unless-stopped
 
   embeddings:
-    image: ${REDIS_MEMORY_EMBEDDINGS_IMAGE:-ghcr.io/sergesha/redis-memory-embeddings:0.14.0} # x-release-please-version
+    image: ${REDIS_MEMORY_EMBEDDINGS_IMAGE:-ghcr.io/sergesha/redis-memory-embeddings:0.14.1} # x-release-please-version
     container_name: embeddings-gemma
     ports:
       - "8082:80"
@@ -41,7 +41,7 @@ services:
     restart: unless-stopped
 
   redis-memory-mcp:
-    image: ${REDIS_MEMORY_MCP_IMAGE:-ghcr.io/sergesha/redis-memory-mcp:0.14.0} # x-release-please-version
+    image: ${REDIS_MEMORY_MCP_IMAGE:-ghcr.io/sergesha/redis-memory-mcp:0.14.1} # x-release-please-version
     container_name: redis-memory-mcp
     depends_on:
       redis:
