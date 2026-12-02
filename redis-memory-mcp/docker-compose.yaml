@@ -8,12 +8,14 @@
 # separately.
 services:
   redis:
-    image: redis/redis-stack-server:latest   # server-only: same RediSearch/HNSW modules, without the RedisInsight web GUI
+    image: redis:8-alpine
     container_name: redis-stack
     ports:
       - "6379:6379"
-    environment:
-      - REDIS_ARGS=--save 900 1 --save 300 10 --appendonly yes --appendfsync everysec --maxmemory 2gb --maxmemory-policy volatile-lru
+    command: [redis-server, /usr/local/etc/redis/redis.conf]
+    configs:
+      - source: redis_runtime
+        target: /usr/local/etc/redis/redis.conf
     volumes:
       - type: bind
         source: ./redis_data
@@ -57,3 +59,13 @@ services:
     stdin_open: true
     tty: false
     restart: unless-stopped
+
+configs:
+  redis_runtime:
+    content: |
+      save 900 1
+      save 300 10
+      appendonly yes
+      appendfsync everysec
+      maxmemory 2gb
+      maxmemory-policy volatile-lru

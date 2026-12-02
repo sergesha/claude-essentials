@@ -21,6 +21,12 @@ def mapping(raw):
         return {decode(k): v for k, v in raw.items()}
     return {decode(raw[i]): raw[i+1] for i in range(0, len(raw), 2)}
 
+
+def missing_index(error):
+    message = str(error).lower()
+    return message == 'unknown index name' or message.partition(' ')[0] == 'search_index_not_found'
+
+
 def identity(data):
     data = {decode(k): v if isinstance(v, bytes) else str(v).encode() for k, v in data.items()}
     source = b''
@@ -142,7 +148,7 @@ class MemoryIndex:
         try:
             info = await self.r.execute_command('FT.INFO',self.index)
         except ResponseError as exc:
-            if 'unknown index name' not in str(exc).lower():raise
+            if not missing_index(exc):raise
             try:
                 await self.r.execute_command('FT.CREATE',self.index,'ON','HASH','PREFIX',1,self.vector_prefix,'SCHEMA',
                     'parent','TAG','generation','TAG','profile','TAG','tags','TAG','SEPARATOR',',',
