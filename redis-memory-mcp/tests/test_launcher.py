@@ -11,14 +11,21 @@ ROOT = Path(__file__).resolve().parents[1]
 class LauncherTests(unittest.TestCase):
     def run_launcher(self, mode='shared', fail_pull=False, cached=False, lookup_fails=False, ref=None, shell="bash",
                      container_per_session="1", scenario="", namespace="same-namespace", host="linux/arm64",
-                     cached_platform="linux/arm64", extra_env=None):
+                     cached_platform="linux/arm64", extra_env=None, latest="0.12.0", existing_redis="",
+                     redis_state="running", data=False, overlay=False, compose_ref=None, launcher=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin = root / 'bin'; bin.mkdir()
             work = root / 'cache/redis-memory-mcp'; work.mkdir(parents=True)
             (work / '.installed-ref').write_text('redis-memory-mcp-v0.12.0\n')
             (work / 'docker-compose.yaml').write_text((ROOT / 'docker-compose.yaml').read_text())
-            (work / 'docker-compose.local.yaml').write_text('services: {}\n')
+            if overlay:
+                (work / 'docker-compose.local.yaml').write_text('services: {}\n')
+            if data:
+                (work / 'redis_data').mkdir()
+                (work / 'redis_data' / 'dump.rdb').write_bytes(b'existing persistence')
+            if compose_ref:
+                (work / '.compose-ref').write_text(compose_ref + '\n')
             key = work / '.broker-key'
             key.write_text('a' * 64)
             key.chmod(0o600)
@@ -30,8 +37,8 @@ with open(os.environ['CALLS'],'a') as f:f.write(json.dumps([Path(sys.argv[0]).na
 if Path(sys.argv[0]).name=='curl':
  if 'https://api.github.com/repos/sergesha/claude-essentials/releases' in a:
   if os.environ['LOOKUP_FAIL']=='1':sys.exit(22)
-  print('[{"tag_name": "redis-memory-mcp-v0.12.0"}]')
- elif '-o' in a:Path(a[a.index('-o')+1]).write_text('services: {}\\n')
+  print(json.dumps([{"tag_name": "redis-memory-mcp-v" + os.environ['LATEST']}]))
+ elif '-o' in a:Path(a[a.index('-o')+1]).write_bytes(Path(os.environ['RELEASE_COMPOSE']).read_bytes())
 else:
  if a[0]=='version':
   if os.environ['SCENARIO']=='podman':sys.exit(1)
@@ -54,13 +61,25 @@ else:
   override=Path(a[a.index('config')-1]).read_text()
   assert override.count('platform: ${DOCKER_DEFAULT_PLATFORM:')==2
   assert 'image: ${REDIS_MEMORY_EMBEDDINGS_IMAGE:' in override
-  print('redis:8-alpine')
-  print('ghcr.io/sergesha/redis-memory-embeddings:0.12.0')
+  if 'redis' in a[a.index('--images')+1:]:
+   if not os.environ.get('REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE'):
+    sys.exit('Redis must be explicitly selected')
+   print('redis:8-alpine')
+  if 'embeddings' in a[a.index('--images')+1:]:
+   print(os.environ['REDIS_MEMORY_EMBEDDINGS_IMAGE'])
+ if a[0]=='compose' and 'ps' in a and os.environ['EXISTING_REDIS']:
+  print('d'*64)
  if a[0]=='pull' and os.environ['FAIL_PULL']=='1':sys.exit(1)
  state=Path(os.environ['CALLS']).with_name('broker')
  if a[:2]==['container','inspect']:
-  if not state.exists():sys.exit(1)
-  print(state.read_text())
+  if a[-1]=='d'*64:
+   if 'State.Running' in a[-2]:
+    print('true' if os.environ['REDIS_STATE']=='running' else 'false')
+   else:
+    print('healthy')
+  else:
+   if not state.exists():sys.exit(1)
+   print(state.read_text())
  if a[0]=='run' and '-d' in a:
   identity=a[a.index('--label')+1].split('=',1)[1]
   if os.environ['SCENARIO']=='mismatch':identity='b'*64
@@ -69,6 +88,9 @@ else:
    reference='ghcr.io/sergesha/redis-memory-mcp@'+reference.split('@')[1]
   state.write_text('c'*64+' '+reference+' '+identity+' true')
   if os.environ['SCENARIO']=='race':sys.exit(125)
+ if a[0]=='run' and '--entrypoint' in a:
+  if (state.parent / 'cache/redis-memory-mcp/redis_data/dump.rdb').exists():
+   sys.exit(1)
  if a[0]=='exec' and a[-1]=='backend-lease':
   print('locked', flush=True)
   sys.stdin.buffer.read(1)
@@ -87,15 +109,21 @@ else:
                  'REDIS_URL':'redis://example:6379/0','EMBED_URL':'http://example:8082',
                  'NAMESPACE':namespace,'CHUNK_MAX_TOKENS':'256','EMBED_DIMENSION':'256',
                  'SCENARIO':scenario,
-                 'HOST_PLATFORM':host, 'CACHED_PLATFORM':cached_platform}
+                 'HOST_PLATFORM':host, 'CACHED_PLATFORM':cached_platform, 'LATEST':latest,
+                 'EXISTING_REDIS':existing_redis, 'REDIS_STATE':redis_state,
+                 'RELEASE_COMPOSE':str(ROOT / 'docker-compose.yaml')}
             env.pop("REDIS_MEMORY_MCP_REUSE_PROCESS", None)
             env.pop("REDIS_MEMORY_MCP_CONTAINER_PER_SESSION", None)
+            env.pop("REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE", None)
             if container_per_session is not None:
                 env["REDIS_MEMORY_MCP_CONTAINER_PER_SESSION"] = container_per_session
             env.update(extra_env or {})
             env.pop('REDIS_MEMORY_MCP_REF',None)
             if ref is not None:env['REDIS_MEMORY_MCP_REF']=ref
-            result=subprocess.run([shell,str(ROOT/'start.sh')],env=env,capture_output=True,text=True,timeout=25)
+            try:
+                result=subprocess.run([shell,str(launcher or ROOT/'start.sh')],env=env,capture_output=True,text=True,timeout=25)
+            except subprocess.TimeoutExpired as error:
+                self.fail(f"{error.stderr!r}\n{log.read_text() if log.exists() else 'no launcher calls'}")
             calls=[json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
             return result,calls
 
@@ -115,13 +143,61 @@ else:
         self.assertNotIn('same-namespace',run)
 
     def test_dedicated_keeps_override_and_never_builds(self):
-        result,calls=self.run_launcher(mode='dedicated')
+        result,calls=self.run_launcher(mode='dedicated', existing_redis='redis-stack', overlay=True)
         self.assertEqual(result.returncode,0,result.stderr)
         compose=[c for c in calls if c[:2]==['docker','compose']]
         self.assertTrue(compose)
         self.assertTrue(all(any(x.endswith('/docker-compose.local.yaml') for x in c) for c in compose))
         self.assertTrue(any('--no-build' in c for c in compose))
         self.assertFalse(any('--build' in c for c in calls))
+
+    def test_existing_stack_and_redis_8_are_independent_of_mcp_release(self):
+        for image, state in [('redis-stack', 'running'), ('redis:8-alpine', 'running'),
+                             ('redis:8-alpine', 'stopped')]:
+            with self.subTest(image=image, state=state):
+                result, calls = self.run_launcher(mode='dedicated', existing_redis=image,
+                                                  latest='0.15.1', data=True, redis_state=state,
+                                                  compose_ref='redis-memory-mcp-v0.14.1')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(any('/redis-memory-mcp-v0.15.1/' in arg for c in calls for arg in c))
+                compose_up, = [c for c in calls if c[:2] == ['docker', 'compose'] and 'up' in c]
+                self.assertEqual(compose_up[-1], 'embeddings')
+                self.assertIn('--no-deps', compose_up)
+                self.assertFalse(any(c[:2] == ['docker', 'pull'] and c[-1].startswith('redis:') for c in calls))
+                self.assertEqual([c[-1] for c in calls if c[:2] == ['docker', 'start']],
+                                 ['d' * 64] if state == 'stopped' else [])
+
+    def test_missing_redis_container_refuses_existing_data_or_custom_backend(self):
+        for settings in ({'data': True}, {'overlay': True}, {'compose_ref': 'redis-memory-mcp-v0.15.0'}):
+            with self.subTest(settings=settings):
+                result, calls = self.run_launcher(mode='dedicated', latest='0.15.1', **settings)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Restore or provision its Redis backend explicitly', result.stderr)
+                self.assertFalse(any(c[:2] == ['docker', 'compose'] and 'up' in c for c in calls))
+
+    def test_fresh_dedicated_install_bootstraps_redis_without_recreation(self):
+        result, calls = self.run_launcher(mode='dedicated', latest='0.15.1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        redis_up, embeddings_up = [c for c in calls if c[:2] == ['docker', 'compose'] and 'up' in c]
+        self.assertEqual((redis_up[-1], embeddings_up[-1]), ('redis', 'embeddings'))
+        self.assertIn('--no-recreate', redis_up)
+        self.assertIn('--no-deps', embeddings_up)
+
+    def test_legacy_launcher_aborts_before_mutating_redis(self):
+        source = subprocess.run(
+            ['git', 'show', 'redis-memory-mcp-v0.14.1:redis-memory-mcp/start.sh'],
+            cwd=ROOT, capture_output=True,
+        )
+        if source.returncode:
+            self.skipTest('the Redis Memory 0.14.1 tag is required for the frozen launcher')
+        with tempfile.TemporaryDirectory() as directory:
+            legacy = Path(directory) / 'start.sh'
+            legacy.write_bytes(source.stdout)
+            result, calls = self.run_launcher(mode='dedicated', latest='0.15.1', data=True,
+                                              compose_ref='redis-memory-mcp-v0.14.1', launcher=legacy)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Redis must be explicitly selected', result.stderr)
+        self.assertFalse(any(c[:2] == ['docker', 'compose'] and 'up' in c for c in calls))
 
     def test_wrong_architecture_cache_is_repulled_for_the_engine(self):
         result, calls = self.run_launcher(mode="dedicated", cached=True, cached_platform="linux/amd64")

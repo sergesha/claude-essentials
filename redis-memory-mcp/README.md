@@ -27,8 +27,9 @@ git clone --filter=blob:none --sparse https://github.com/sergesha/claude-essenti
 cd claude-essentials && git sparse-checkout set redis-memory-mcp
 cd redis-memory-mcp
 
-# 2. Pull release images for the Docker engine's native architecture
+# 2. Provision a new backend in an empty data directory
 export DOCKER_DEFAULT_PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
+export REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE=redis:8-alpine
 docker compose pull
 docker compose up -d --no-build --wait redis embeddings
 
@@ -160,18 +161,25 @@ Close clients using the old dedicated backend before upgrading its release.
 Follow the shared [plugin update procedure](../docs/plugin-updates.md) for
 installation, session activation, and verification in both clients.
 
-Upgrading the plugin does not migrate,
-clear or rename stored memories. Keep the existing backend credentials,
-namespace, index and embeddings settings. The existing launcher selects the
-latest `redis-memory-mcp-v*` release unless `REDIS_MEMORY_MCP_REF` is pinned;
-a pinned backend remains pinned independently of the plugin version.
+The launcher selects the latest `redis-memory-mcp-v*` release unless
+`REDIS_MEMORY_MCP_REF` is pinned. In dedicated mode it updates the MCP and
+embeddings images independently of Redis. It uses the existing Redis
+container and starts that same container if it is stopped. Its data mount,
+server settings and image remain in effect. Keep your Redis credentials,
+namespace, index and embedding profile when updating the plugin.
+
+An unconfigured dedicated installation with an empty data directory starts
+Redis 8. If its Redis container is missing and it has retained Redis data,
+a prior dedicated installation, or a local Compose override, restore the backend
+using its own Compose configuration before launching MCP. Restore the original
+image and configuration for that directory, or follow the migration procedure
+below to change the Redis version.
 
 ### 0.12.0 prebuilt Docker images
 
-The launcher selects the Docker or Podman host architecture for the MCP server,
-Redis and embeddings. If a local tag points to the other architecture,
-the launcher pulls the native image before starting containers. The existing
-Redis data mount stays in use.
+The launcher selects the Docker or Podman host architecture when pulling the
+MCP server, embeddings or a Redis image for a new backend. If a local image tag
+points to the other architecture, the launcher pulls the native image.
 
 Release images are public and support **linux/amd64** and **linux/arm64**:
 
@@ -194,22 +202,30 @@ Compose configuration requires Docker Compose 2.23.1 or later. If an overlay
 previously set `REDIS_ARGS`, move its settings into the `redis_runtime` Compose
 config or an explicit `redis-server` command.
 
-Before enabling the new release for an existing deployment, stop writes and stop
-the old Redis container. Back up the entire existing Redis data directory,
-including `dump.rdb` and the `appendonlydir` directory. Start Redis 8 with the
-same data mount, verify `DBSIZE`, `FT._LIST` and a semantic search in Redis Memory,
-then resume writes. Keep the old image and the Redis Stack backup for rollback.
-To roll back, start the old image against that backup in a separate directory.
+Migrate Redis separately from the MCP release. Stop writes and stop the old Redis
+container. Back up its entire data directory, including `dump.rdb` and
+`appendonlydir`. Start Redis 8 against a separate working copy of the data,
+with your Redis settings and ACLs. Verify `DBSIZE`, representative values and
+expirations, `FT._LIST` and a semantic search in Redis Memory. Switch the deployment
+to the verified Redis 8 container before resuming writes. For rollback, start
+the old image with the pre-upgrade data in a separate directory.
 [Redis standalone upgrade guide](https://redis.io/docs/latest/operate/oss_and_stack/install/upgrade/standalone/)
 
-In dedicated mode the launcher retains the cache directory, Redis data and model
-mounts, and automatically includes `docker-compose.local.yaml` when present.
-It writes `docker-compose.release.yaml` to select the released embeddings image
-without losing the other local settings. Shared mode only updates the bridge;
-the backend owner updates embeddings using their existing Compose project/files:
+The release Compose requires an explicit `REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE`
+when invoked by hand. This prevents a saved copy of the old launcher from
+applying the release recipe unless an operator explicitly selects an image.
+If you use a saved launcher, replace it with the current one. An explicit
+0.15.0 pin or an offline 0.15.0 cache can still run the original recipe with
+the old launcher.
+
+The dedicated launcher includes `docker-compose.local.yaml` when present and
+writes `docker-compose.release.yaml` to select the released embeddings image.
+In shared mode the backend owner updates embeddings with their existing Compose
+project and files. If using the bundled Redis 8 recipe, select its image to
+render Compose, and target only the embeddings service:
 
 ```bash
-export REDIS_MEMORY_EMBEDDINGS_IMAGE=ghcr.io/sergesha/redis-memory-embeddings:0.12.0
+export REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE=redis:8-alpine
 # Include your existing override files; replace an old override's local image name
 # with the released reference while retaining its other settings.
 docker compose pull embeddings
@@ -222,6 +238,7 @@ Historical pins before 0.12.0 retain their original source-building launcher.
 Development branch refs use an explicit local build instead of the release launcher:
 
 ```bash
+export REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE=redis:8-alpine
 docker compose -f docker-compose.yaml -f docker-compose.build.yaml up -d --build
 ```
 
@@ -349,7 +366,9 @@ settings such as `REDIS_MEMORY_MCP_MODE`, `REDIS_MEMORY_MCP_NETWORK`, and
 
 By default (`start.sh`, mode `dedicated`) the launcher ensures the shared local Redis and Gemma containers are running. Each stdio connection uses the shared MCP broker unless configured with a separate session container.
 
-`REDIS_MEMORY_MCP_MODE=shared` skips that: it requires `REDIS_URL` and `EMBED_URL` to already point at a backend started elsewhere, and connects to it instead of starting a new one. Typical layout — one user/process owns the backend (plain `docker compose up -d redis embeddings`, no `start.sh` involved), every other user's MCP client config runs `start.sh` with:
+`REDIS_MEMORY_MCP_MODE=shared` connects to the existing endpoints in `REDIS_URL`
+and `EMBED_URL`. One operator owns the backend's Compose project. Every other
+user's MCP client config runs `start.sh` with:
 
 ```bash
 REDIS_MEMORY_MCP_MODE=shared
@@ -506,6 +525,7 @@ single-user quick-start keeps working with no auth.
 2. Start with the ACL overlay on top of the base compose file:
 
    ```bash
+   export REDIS_MEMORY_MCP_BOOTSTRAP_REDIS_IMAGE=redis:8-alpine
    docker compose -f docker-compose.yaml -f docker-compose.acl.yaml up -d
    ```
 
