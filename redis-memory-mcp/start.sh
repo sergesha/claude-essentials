@@ -88,12 +88,13 @@ ensure_native_image() {
 }
 # Cached images of the right architecture can be used without a network pull.
 ensure_native_image "$IMAGE"
-# Bind this invocation to the pulled registry digest, not a mutable local tag.
-IMAGE="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
-if [[ ! "$IMAGE" =~ ^ghcr.io/sergesha/redis-memory-mcp@sha256:[a-f0-9]{64}$ ]]; then
+# Keep the release tag visible in Docker while binding the launch to the digest.
+IMAGE_DIGEST_REF="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
+if [[ ! "$IMAGE_DIGEST_REF" =~ ^ghcr.io/sergesha/redis-memory-mcp@sha256:[a-f0-9]{64}$ ]]; then
   log "The MCP image has no valid registry digest. Pull the selected release again."
   exit 1
 fi
+IMAGE="$IMAGE@${IMAGE_DIGEST_REF##*@}"
 # --add-host maps host.docker.internal to the host gateway. On Docker Desktop
 # (macOS/Windows) it already resolves; on Linux Docker Engine it does not unless
 # mapped explicitly, so the server couldn't reach Redis/Gemma on the host there.
@@ -204,7 +205,9 @@ reserve_broker() {
   while (( SECONDS < deadline )); do
     if state="$(docker container inspect --format '{{.Id}} {{.Config.Image}} {{index .Config.Labels "io.github.sergesha.redis-memory-stdio-profile"}} {{.State.Running}}' "$broker" 2>/dev/null)"; then
       read -r container actual_image actual_profile running <<< "$state"
-      if [[ ! "$container" =~ ^[0-9a-f]{64}$ || "$actual_image" != "$IMAGE" || "$actual_profile" != "$profile" ]]; then
+      if [[ ! "$container" =~ ^[0-9a-f]{64}$ ||
+        ( "$actual_image" != "$IMAGE" && "$actual_image" != "$IMAGE_DIGEST_REF" ) ||
+        "$actual_profile" != "$profile" ]]; then
         log "The broker slot is occupied by a different image, network, mount or launcher identity. Close its sessions and allow it to exit, or set REDIS_MEMORY_MCP_CONTAINER_PER_SESSION=1."
         return 1
       fi
@@ -251,7 +254,7 @@ if [[ "$CONTAINER_PER_SESSION" == 0 ]]; then
   slot="$(digest_fields redis-memory-slot-v2 "$(id -u)" "$key")"
   broker="redis-memory-mcp-stdio-v2-$slot"
   label="io.github.sergesha.redis-memory-stdio-profile"
-  profile="$(digest_fields "$slot" "$IMAGE" "$NATIVE_PLATFORM" "$(id -G)" \
+  profile="$(digest_fields "$slot" "$IMAGE_DIGEST_REF" "$NATIVE_PLATFORM" "$(id -G)" \
     "${REDIS_MEMORY_MCP_NETWORK:-}" "${REDIS_MEMORY_MCP_SOCKET_DIR:-}")"
   unset key
   # Docker arbitrates concurrent claims. Check the winning profile before a

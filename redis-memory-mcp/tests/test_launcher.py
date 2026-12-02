@@ -64,7 +64,10 @@ else:
  if a[0]=='run' and '-d' in a:
   identity=a[a.index('--label')+1].split('=',1)[1]
   if os.environ['SCENARIO']=='mismatch':identity='b'*64
-  state.write_text('c'*64+' '+a[-5]+' '+identity+' true')
+  reference=a[-5]
+  if os.environ['SCENARIO']=='legacy-reference':
+   reference='ghcr.io/sergesha/redis-memory-mcp@'+reference.split('@')[1]
+  state.write_text('c'*64+' '+reference+' '+identity+' true')
   if os.environ['SCENARIO']=='race':sys.exit(125)
  if a[0]=='exec' and a[-1]=='backend-lease':
   print('locked', flush=True)
@@ -107,7 +110,7 @@ else:
         self.assertIn(['pull','--platform','linux/arm64','ghcr.io/sergesha/redis-memory-mcp:0.12.0'],docker)
         self.assertFalse(any(c[0] in ['build','compose'] for c in docker))
         run=next(c for c in docker if c[0]=='run')
-        self.assertEqual(run[-1],'ghcr.io/sergesha/redis-memory-mcp@sha256:'+'a'*64)
+        self.assertEqual(run[-1],'ghcr.io/sergesha/redis-memory-mcp:0.12.0@sha256:'+'a'*64)
         self.assertIn('NAMESPACE',run)
         self.assertNotIn('same-namespace',run)
 
@@ -162,13 +165,14 @@ else:
         self.assertFalse(any(c[0]=='docker' for c in calls))
 
     def test_reuse_keeps_independent_private_stdio_and_current_environment(self):
-        for scenario in ("", "race"):
+        for scenario in ("", "race", "legacy-reference"):
             with self.subTest(scenario=scenario):
                 result, calls = self.run_launcher(container_per_session="0", scenario=scenario, shell="/bin/bash")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 docker = [call[1:] for call in calls if call[0] == "docker"]
                 run, = (call for call in docker if call[0] == "run")
                 self.assertEqual(run[-4:], ["python", "-m", "stdio_broker", "serve"])
+                self.assertEqual(run[-5], "ghcr.io/sergesha/redis-memory-mcp:0.12.0@sha256:" + "a" * 64)
                 attach, = (call for call in docker if call[-1] == "attach")
                 for name in ("REDIS_URL", "EMBED_URL", "EMBED_SOCKET", "NAMESPACE", "INDEX_NAME",
                              "CHUNK_MAX_TOKENS", "EMBED_DIMENSION"):
