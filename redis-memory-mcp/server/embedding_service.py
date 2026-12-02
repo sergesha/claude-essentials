@@ -10,13 +10,21 @@ from embedding import MODEL, MODEL_FILE_SHA256, REVISION, endpoint_info
 
 class Runtime:
     def __init__(self):
-        from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
         import onnxruntime as ort
+        directory = os.getenv('EMBED_MODEL_PATH')
+        if not directory:
+            from huggingface_hub import hf_hub_download
+            from huggingface_hub.constants import HF_HOME
+
+            # ONNX Runtime requires the external weights next to the graph.
+            # The Hub's global snapshot uses symlinks to separate blob paths.
+            directory = Path(HF_HOME) / 'redis-memory-models' / REVISION
+            for name in MODEL_FILE_SHA256:
+                hf_hub_download(MODEL, name, revision=REVISION, local_dir=directory)
         paths = {}
         for name, digest in MODEL_FILE_SHA256.items():
-            directory = os.getenv('EMBED_MODEL_PATH')
-            path = Path(directory) / name if directory else Path(hf_hub_download(MODEL, name, revision=REVISION))
+            path = Path(directory) / name
             with path.open('rb') as stream:
                 if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
                     raise ValueError('Embedding model artifact checksum mismatch')
