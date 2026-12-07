@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.6](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.5...speciflow-v0.8.6) (2026-12-07)
+
+
+### Bug Fixes
+
+* **speciflow:** preserve process adherence and native evidence ([#182](https://github.com/sergesha/claude-essentials/issues/182)) ([67d94b0](https://github.com/sergesha/claude-essentials/commit/67d94b07799e00d464745f80d22af8251a5656c3))
+
 ## [0.8.5](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.4...speciflow-v0.8.5) (2026-11-05)
 
 
