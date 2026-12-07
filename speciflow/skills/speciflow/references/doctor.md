@@ -98,12 +98,12 @@ Report: which items conflict, what the contradiction is.
 
 ### 6. Evidence integrity
 
-Use [operations.md](operations.md#evidence-at-existing-gates) to check the
+Use [evidence at existing gates](../SKILL.md#evidence-at-existing-gates) to check the
 applicable evidence against the current activity/artifact. Closed Beads issues,
 archived OpenSpec changes and accepted Backlog outcomes each require their own
 supporting evidence; one owner's state does not prove another's completion.
 Check reused verdicts against their basis, purpose, remainder and permitted use
-under [scope-review.md](scope-review.md#existing-report-and-downstream-handoff).
+under [the reporting procedure](review-report.md).
 
 Unavailable evidence means **unconfirmed**, not proof that a step was skipped.
 An observed transition contrary to its required gate is a **false close**; cite

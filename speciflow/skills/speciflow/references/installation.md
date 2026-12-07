@@ -43,6 +43,23 @@ link: re-evaluate when the selected method next fails discovery or load. Recover
 is an explicit host action, not a SpeciFlow daemon, registry or automatic reinstall.
 Use the installation routes below when reuse cannot supply the required capability.
 
+## Missing tools
+
+Select applicable owners and methods before checking availability. Use the
+host's skill catalog and the discovery/recovery procedure in
+[dependency discovery](installation.md#discover-reuse-or-recover-a-selected-dependency); query selected owner CLIs through
+their installed interfaces. Existing compatible sources may be shared or linked.
+
+[diagnostics.md](diagnostics.md#per-owner-result) defines results:
+`N/A` means unselected, `broken` means a selected required interface is missing,
+and `unknown` means the required fact could not be verified. Report the affected
+capability and continue independently authorized work.
+
+For an unavailable original method, use the request-dependent rule in
+[grilling-integration.md](grilling-integration.md#when-the-formal-method-is-unavailable).
+An installation or repair uses its exact effects and applicable existing
+approval; dependency discovery alone does not authorize host changes.
+
 ## Codex
 
 For instructions **and the planning guard**, install the full SpeciFlow plugin

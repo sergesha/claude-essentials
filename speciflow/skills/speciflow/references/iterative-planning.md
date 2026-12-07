@@ -24,21 +24,21 @@ plan; absence of those details here does not make Backlog insufficient.
 
 ### Iteration protocol
 
-1. **Capture**: Write the current understanding as a Backlog task draft
+1. [ ] **Capture**: Write the current understanding as a Backlog task draft
    (or update from previous iteration).
-2. **Interview**: Challenge the current draft (apply the original-method availability rule in
+2. [ ] **Interview**: Challenge the current draft (apply the original-method availability rule in
    [grilling-integration.md](grilling-integration.md#when-the-formal-method-is-unavailable)):
    - What assumptions are untested?
    - What's missing from scope boundaries?
    - What does "done" look like — can you test it?
    - What domain concepts are ambiguous?
-3. **Refine**: After the original interview process and required confirmation
+3. [ ] **Refine**: After the original interview process and required confirmation
    are complete, incorporate only its settled outcomes into the draft. Unresolved
    choices remain in that process; do not introduce a coordinator-written interview.
-4. **Commit**: Save the refined Backlog task as a versioned checkpoint.
+4. [ ] **Commit**: Save the refined Backlog task as a versioned checkpoint.
    Commit message: `plan(backlog): iteration N — <what changed>`.
-5. **Sufficiency check**: Evaluate against the criteria below.
-6. **Continue or transition**: If not sufficient → next iteration (step 2).
+5. [ ] **Sufficiency check**: Evaluate against the criteria below.
+6. [ ] **Continue or transition**: If not sufficient → next iteration (step 2).
    If sufficient → transition to Phase 2.
 
 ### Sufficiency criteria (Backlog → OpenSpec)
@@ -79,24 +79,24 @@ a complete specification.
 
 ### Iteration protocol
 
-1. **Draft**: Write the current understanding as an OpenSpec change
+1. [ ] **Draft**: Write the current understanding as an OpenSpec change
    (or update from previous iteration).
-2. **Interview**: Stress-test the specification (apply the original-method availability rule in
+2. [ ] **Interview**: Stress-test the specification (apply the original-method availability rule in
    [grilling-integration.md](grilling-integration.md#when-the-formal-method-is-unavailable)):
    - Do requirements cover all acceptance criteria from Backlog?
    - What edge cases are unaddressed?
    - Are requirements specific enough to implement and test?
    - Do any requirements contradict each other?
-3. **Refine**: Formulate the technical solution and design in OpenSpec,
+3. [ ] **Refine**: Formulate the technical solution and design in OpenSpec,
    within Backlog's approved outcomes and constraints.
    Derived requirements and scenarios should be testable and unambiguous;
    implementation details belong in OpenSpec design/plan artifacts. A new
    product requirement or change to an approved parent uses
    [parent contract amendments](ownership.md#parent-contract-amendments).
-4. **Commit**: Save the refined spec as a versioned checkpoint.
+4. [ ] **Commit**: Save the refined spec as a versioned checkpoint.
    Commit message: `plan(openspec): iteration N — <what changed>`.
-5. **Completeness check**: Evaluate against the criteria below.
-6. **Continue or approve**: If not complete → next iteration (step 2).
+5. [ ] **Completeness check**: Evaluate against the criteria below.
+6. [ ] **Continue or approve**: If not complete → next iteration (step 2).
    If complete → spec is ready for approval and Beads projection.
 
 ### Completeness criteria (OpenSpec → Beads)

@@ -7,54 +7,37 @@ description: Use when a user needs to coordinate across Backlog.md, OpenSpec, Be
 
 ## Absolute boundary
 
-**SpeciFlow coordinates Backlog.md, OpenSpec, Beads/Dolt, and Product Git/CI
-through their native interfaces. Superpowers and Grill (the original
-`mattpocock/skills` family) are supporting disciplines for selected work.**
+SpeciFlow coordinates Backlog.md, OpenSpec, Beads/Dolt and Product Git/CI
+through their native interfaces. It owns no process or state. Native owner
+edits remain authoritative. Never create or assume a `speciflow` command or copy owner
+content into a SpeciFlow schema. Superpowers and the original
+`mattpocock/skills` family supply supporting disciplines and have no owner
+authority. The bundled [planning direct-write guard](references/backlog-guard.md)
+redirects recognized mutations. A permitted operation alone cannot establish
+that the selected procedure was followed.
 
-**SpeciFlow owns no process or state.** Use native owners through their native
-interfaces; do not create or assume a `speciflow` command. Native owner edits
-remain authoritative. Supporting disciplines never acquire owner authority.
-Never copy owner content into a SpeciFlow schema.
+Backlog defines what and why, OpenSpec defines how, and Beads decomposes the
+approved solution into atomic, verifiable tasks. Preserve approved meaning
+and applicable technical details when moving them to their proper owner.
+For a necessary unresolved parent decision, follow the
+[amendment route](references/ownership.md#parent-contract-amendments) and
+the original `mattpocock-skills:grilling` through actual answers and final
+confirmation, [one question at a time](references/grilling-integration.md#step-3-execute-the-original-skill).
+The user is the respondent unless their direct, scoped substitution authorizes
+a fresh unbiased agent. That agent may settle the named amendment subject to
+the human-only limits. Apply a settled change at the highest affected owner
+first, including a delegated change. Product outcomes, DoD, NFRs and
+constraints go to Backlog before OpenSpec, technical contracts to OpenSpec
+before Beads.
 
-The full plugin also bundles a bounded [planning direct-write guard](references/backlog-guard.md)
-for Claude Code and Codex. It redirects recognized direct Backlog mutations to
-this skill/native CLI and active OpenSpec mutations to the change workflow.
-Change artifacts remain editable; a permitted operation alone does not establish
-that the whole procedure was followed.
-
-Backlog defines **what and why**, OpenSpec defines **how**, and Beads decomposes
-the approved solution into **atomic, verifiable tasks**. A lower level cannot
-change its parent. A necessary unresolved parent decision selects the original
-`mattpocock-skills:grilling`, not a generic question or approval request. Load
-and execute that skill through actual answers and completion confirmation, with
-[one question at a time](references/grilling-integration.md#step-3-execute-the-original-skill).
-The respondent is the user unless their direct, scoped instruction explicitly
-substitutes a fresh unbiased agent. That exception may settle the named parent
-amendment; do not restrict it to choices that leave that parent unchanged.
-Apply the [amendment route](references/ownership.md#parent-contract-amendments)
-and its actual human-only limits. Apply a settled amendment at the **highest
-affected owner first**: changed Backlog outcomes, DoD, NFRs or constraints go
-into Backlog before OpenSpec; a technical-only contract change goes into
-OpenSpec before Beads. A delegated answer does not bypass that order.
-Keep authorized factual investigation, technical refinement and independent
-repairs moving while a semantic decision waits. Investigation establishes
-facts; it neither adopts the proposed change nor needs its approval. Before
-returning next actions, account for **every authorized work item** in the
-request: proceed with it, or identify its actual unresolved prerequisite.
-Do not omit independent work when explaining a separate amendment. This is
-an ephemeral completeness check, not a new artifact or approval gate. Include
-the applicable settled decisions and constraints in that check, even when the
-new question does not change them. Moving a requirement to its proper owner
-preserves its approved meaning; removing a misplaced recipe from Backlog is
-not permission to discard still-applicable technical detail.
-
-For each **pending parent decision**, the next action or handoff must state the
-selected original grilling method and its authorized respondent. Do not reduce
-that prerequisite to “user decision” or “approval needed”: those descriptions
-lose which process must actually run before the affected amendment. When an
-uncovered addition is rejected, explicitly state the authorized implementation
-or verification that continues. Rejecting the addition does not complete or
-replace the approved task.
+While a decision or review waits, continue authorized factual investigation,
+technical refinement and independent repairs. Investigation needs no approval
+of the proposed change. At handoff, account for every authorized work item,
+applicable settled decision and constraint in the existing report or
+conversation. Give each item's continuation or actual unresolved prerequisite.
+Name the original grilling method and authorized respondent for each pending
+parent decision. When rejecting an addition, state the approved implementation
+or verification that continues.
 
 ## Working language
 
@@ -66,162 +49,227 @@ language, locale and existing examples alone do not establish an exception.
 
 ## Working order
 
-1. Select the concern's native owner and applicable original methods using
-   [ownership.md](references/ownership.md).
-2. Read the applicable routes below; resolve selected dependencies through
-   [installation.md](references/installation.md).
-3. Inspect current owner state and existing authorization. For mutations,
-   use [operations.md](references/operations.md); for cross-owner work, compare
-   retained intent and added obligations using [transitions.md](references/transitions.md).
-   Read or reuse the actual grant covering proposed native-owner writes;
-   inspect its source when authority is disputed. Content approval alone
-   does not authorize execution records. For worker dispatch, preserve the
-   authorized assignment and check added obligations or effects against
-   applicable authority. Do not require fresh approval for implementation
-   or necessary repairs already covered by an existing grant.
-4. Before adopting work or choosing continuation after a result, apply
-   [scope-review.md](references/scope-review.md#select-necessary-work-before-adopting-it).
-   Apply the selected method, review and verification to that bounded activity.
-   Reuse unchanged authorization and evidence; complete authorized ready work.
-   Even a mandatory human decision pauses only its dependent branch. Dispatch
-   independently authorized work whose prerequisites hold while that decision
-   or an unrelated review remains pending.
-5. Verify native effects and report each owner's actual state. Use
-   [doctor.md](references/doctor.md) at its existing milestone gates.
+Use the active native plan/checklist for the selected work; when none exists,
+keep a short conversational checklist of outcomes and actual blockers. Reuse
+existing entries instead of copying each source step into another checklist.
+The selected component's procedure determines the steps and completion criteria.
 
-This is routing; the linked procedures define the gates and their authority.
+Apply [required reading](#required-reading), including recovery of clipped
+output, before the first action governed by the selected procedure.
+Resolve selected original methods through the host's catalog; use
+[dependency discovery](references/installation.md#discover-reuse-or-recover-a-selected-dependency) when discovery or recovery is
+needed. If a selected interface is unavailable, apply the [missing tools](references/installation.md#missing-tools) procedure.
+Source access, host availability and method execution are different facts.
+When their status is requested, report the original source, whether the method
+is listed in the supplied or inspected host catalog, and actual execution
+progress including manual use. If no catalog is available, its listing is
+unknown. Absence from that catalog does not establish absence from every host
+installation. Manual source access alone does not establish host registration
+or method completion.
 
-## Quick start
+Before invoking an original method, inspect its actual closure for delegation,
+artifact, branch, commit, publication, and source-write effects. Include every
+proposed effect in the applicable [exact preview](references/operations.md#cross-owner-mutation-recipe).
+The read-only interview needs no mutation approval; any covered prior authorization remains effective
+while its scope, target, payload, and effects are unchanged.
 
-SpeciFlow coordinates your installed planning and execution tools through
-their native interfaces. Start with what you have:
+Inspect the selected root, current state and actual grant. Check intended
+behavior separately from current implementation. Apply [scope review](references/scope-review.md)
+before adopting or dispatching work. For a delegated native check, bind the
+assignment and returned finding under [evidence at existing gates](#evidence-at-existing-gates).
+When the original method requires factual delegation, obtain the actual
+worker findings before asking dependent questions. A coordinator lookup
+cannot complete that delegation.
 
-| What you have | What SpeciFlow can do |
+Update existing work entries when results change what is complete, blocked or
+next. At handoff, pause or resume, reconcile the entries with their evidence.
+An unanswered question or outstanding review stays pending. Before a completion
+claim or dependent transition, inspect the required verification and native
+readback; [Doctor](references/doctor.md) applies at its existing milestone gates.
+
+### Native check evidence
+
+For independently claimed checks, use separate native invocations and preserve
+each complete tool result with its command, arguments and selected directory,
+for example `{command, cwd, result}` with `result` kept intact. Retain the native
+exit status and output, including stdout and stderr when provided separately.
+Parallel calls still return one result per check. Collect the final result of a
+running check before relying on it.
+
+For an existing shell batch, an earlier command is established only by its own
+status or observed conditional execution that proves success. The final status
+of commands joined with `;` belongs to the last command. If the needed outcome
+is unconfirmed, rerun only that check separately before claiming it passed.
+A prior valid result may support an attributed historical finding; it does not
+establish that a newly cited check succeeded. Keep the tool result intact rather
+than projecting only its output or substituting zero for a missing status.
+Use the task-required [execution context and query scope](#evidence-at-existing-gates).
+Existing tool results suffice; no separate log or runner is needed.
+
+## Native roots and isolated repositories
+
+**CLI knowledge reuse:** Read the installed interface and relevant operation
+help when first needed. Reuse complete help for the same executable/version and
+known operation during the activity. Refresh when the executable/version changes,
+syntax is unknown, output was incomplete, or the interface contradicts it.
+This never replaces current native-root and state checks before mutation.
+
+Keep native-root selection at skill level, outside the storage helper. Accept
+only the unique, canonical root names `planning`, `backlog`, `openspec`,
+and `beads` (relative to the selected data root). An invocation-explicit root wins. Otherwise compare the already
+initialized deterministic root below the selected data root with the
+documented native root query or marker: one valid candidate is selected, two
+different candidates are `ambiguous`, and a similar directory name is not
+discovery. The deterministic roots are `<data-root>/planning`,
+`<data-root>/planning/backlog`, `<data-root>/planning/openspec`, and
+`<data-root>/beads`; never persist them in SpeciFlow metadata.
+
+Put only planning documents and configuration in the isolated `planning/` Git
+repository. Keep the Beads/Dolt native root in sibling `beads/`, verify it with
+`bd where`, and ensure planning Git cannot capture it. A Dolt commit and a
+planning Git commit are distinct owner effects. Product `.gitignore`, hooks,
+attributes, and Git configuration changes require separate approved product
+actions and are never init effects.
+
+Immediately before each Backlog, OpenSpec, Beads, or related planning or
+executable coordination mutation, verify the unique canonical owner root and
+bind the native command through an explicit root argument or that exact working
+directory. Stop if the root or binding is uncertain.
+
+## Commit policy
+
+| Repository | Policy |
 | --- | --- |
-| Nothing installed yet | Show a setup outline, help install tools one at a time |
-| Backlog.md | Track product intent, capture requirements, manage priority |
-| Backlog.md + OpenSpec | Add spec authoring, requirement refinement, design review |
-| All three + Beads/Dolt | Full cross-owner flow: spec → decomposition → executable graph |
-| + Superpowers | TDD, code review, verification, implementation discipline |
-| + Grill | Design interviews, domain modeling, research, prototyping |
+| `planning/` (isolated Git) | `commit: automatic` for clean mutations; `commit: none` if user approves |
+| Product, skill-source, `claude-essentials` | Manual commit only — never auto-commit |
+| Beads/Dolt | Use native Dolt commit behavior only |
 
-Invoke SpeciFlow when you need to coordinate across these tools — for
-example, turning a product idea into a tracked spec, or projecting an
-approved design into implementation tasks. Ask for `status` to see what
-is available and what is missing.
+Include `commit: automatic` or `commit: none` in every planning preview.
+If `planning/` is not yet a Git repo, preview `git init` as a separate action.
+
+## Evidence at existing gates
+
+Use the existing work entry, review report or handoff to identify the artifact,
+what was actually checked, the result, and any remaining prerequisite. Source
+reads establish access; original-method actions and results establish execution.
+Independent review, tests and native readback establish different facts.
+
+Before the dependent action, inspect the actual evidence for that prerequisite.
+Bind each native call to its command, selected working directory and any
+execution context the task requires. Apply that context to read-only Git as
+well as planning and execution CLIs, including calls batched with plain file
+reads. A Git `-C` argument selects a directory, not the required environment.
+Before relying on a check, compare its actual invocation with that context.
+Apply the [native check evidence](#native-check-evidence) contract
+for individual results, conditional proof and incomplete checks.
+For delegated checks, fill the existing assignment with these parts:
+
+| Assignment part | Required content |
+| --- | --- |
+| Finding to establish | The factual premises the dependent action or question will use. When the original method requires independent fact-finding, include each needed premise derived from the environment, including ones the coordinator already inspected. User-supplied facts need no duplicate investigation. |
+| Sources and execution context | Selected owner roots and source paths, the applicable environment for native calls including Git, and the query coverage needed for the finding. |
+| Returned evidence | Each native command and cwd with its complete result and actual exit status; findings with their observed filters, limits and remaining uncertainty. |
+
+Inspect the returned evidence before reuse. An assignment covering only some
+premises leaves the others pending under the original method's factual requirement.
+Counts and absence claims cover only the query's selected statuses, record
+types, other filters and result limit. For example, an all-status option need
+not include hidden record types or remove pagination. Preserve that scope in
+worker reports, questions and summaries. Qualify a narrower finding, or run
+only the broader native check needed for the intended claim; an empty filtered
+result does not establish that no work exists.
+For a required review, use the returned verdict for the proposed artifact and its
+permitted use; an available reviewer still working means pending, not unavailable.
+When review is required, reuse the reviewed draft or command rather than
+rebuilding fields from a summary; otherwise reuse the applicable preview.
+For a success claim, match the inspected verification and
+readback to the claimed artifact and state.
+
+On resume or handoff, retain completed work and valid review/verification for
+their identified snapshot. Refresh only facts needed for the next action or
+invalidated by changes. A prior check supports a historical statement, not an
+unqualified claim about a newly changed or uninspected current state. Read-only
+follow-up does not reopen implementation or require another approval.
+
+Keep the active checklist consistent with these results at the work boundary;
+ordinary prose, linked evidence and native statuses can carry the same facts.
+No extra per-file rows, method slots, transcript archive or SpeciFlow ledger are
+required. An unchecked prerequisite cannot be replaced by a completed box.
+Missing evidence remains unconfirmed; an observed contrary action is a violation.
+Resolve material instruction conflicts through their authority and the original
+Grill route when a human decision remains necessary. Continue unaffected work.
 
 ## Required reading
 
-This file is the entry point, not the operating procedure. Before answering or
-acting, read [references/ownership.md](references/ownership.md) and every applicable row below
-completely. The routes are additive; an init request that includes a state
-report also needs the reporting route.
+Read [ownership.md](references/ownership.md) for all work. Before each
+activity, read its applicable procedures. A link to a heading selects the
+whole section, including its subsections. A file link selects the whole file.
+Combine the routes that govern that activity. For example, setup followed by
+a requested state report also uses the reporting route before the report.
+Read-only discovery can establish which route applies.
 
-| Request or activity | Required references |
+| Activity | Required procedures |
 | --- | --- |
-| New idea, feature request, or rough plan that needs refinement | [references/iterative-planning.md](references/iterative-planning.md), [references/grilling-integration.md](references/grilling-integration.md), [references/operations.md](references/operations.md) |
-| Setup or initialization | [references/storage.md](references/storage.md), [references/operations.md](references/operations.md), [references/initialization.md](references/initialization.md) |
-| Storage selection | [references/storage.md](references/storage.md) |
-| Idea, question, or correction arriving mid-work | [references/operations.md](references/operations.md) (Incoming items during execution) |
-| Native operations or any proposed mutation | [references/operations.md](references/operations.md) |
-| Consistency check, alignment, "is everything on track?" | [references/doctor.md](references/doctor.md), [references/diagnostics.md](references/diagnostics.md) |
-| Present a written specification or implementation plan for user approval | [references/iterative-planning.md](references/iterative-planning.md), [references/operations.md](references/operations.md) |
-| Author/adopt a plan or assignment; select verification or continuation; specification/plan review; whole-outcome completeness | [references/scope-review.md](references/scope-review.md), [references/operations.md](references/operations.md), [references/transitions.md](references/transitions.md), [references/doctor.md](references/doctor.md) |
-| Status, next, views, or export | [references/operations.md](references/operations.md), [references/diagnostics.md](references/diagnostics.md), [references/transitions.md](references/transitions.md) |
-| Cross-owner refinement, projection, application, promotion, archive, closure, or any state report | [references/transitions.md](references/transitions.md), [references/doctor.md](references/doctor.md) |
-| Clarification, design interview, ambiguity, domain terms, research, or prototype selection | [references/grilling-integration.md](references/grilling-integration.md) |
-| Human-invoked original Wayfinder chart, resolve, or fresh resume | [references/grilling-integration.md](references/grilling-integration.md), [references/wayfinding.md](references/wayfinding.md), [references/operations.md](references/operations.md), [references/transitions.md](references/transitions.md) |
-| User-requested host installation | [references/installation.md](references/installation.md) |
-| Original grilling-family installation, availability, or update compatibility | [references/installation.md](references/installation.md), [references/grilling-integration.md](references/grilling-integration.md) |
+| Plan, adopt or dispatch work; select verification or continuation | [Scope review](references/scope-review.md) |
+| Clarify a conflict or design decision; select an interview, domain, research or prototype method | [Grill integration](references/grilling-integration.md) and the selected original method |
+| Refine a new idea, feature request or rough plan into Backlog or OpenSpec artifacts | [Iterative planning](references/iterative-planning.md), [native artifacts](references/native-artifacts.md), [Grill integration](references/grilling-integration.md) |
+| Choose or review native artifact structure, organize Backlog work, or refine across owners | [Native artifacts and granularity](references/native-artifacts.md) |
+| Present a written specification or implementation plan for approval | [Decision summary](references/iterative-planning.md#present-a-specification-or-plan-for-approval), [approved mutations](references/operations.md#approved-mutations) |
+| Review a specification or implementation plan, judge whole-outcome completeness, reuse or transfer a review | [Scope review](references/scope-review.md), [report and downstream handoff](references/review-report.md), [required review protocol](references/operations.md#required-review-protocol) when conducting a separate review |
+| Conduct a separate review, including implementation or code review | [Scope review](references/scope-review.md), [required review protocol](references/operations.md#required-review-protocol) |
+| Setup or initialization; storage selection alone | [Storage](references/storage.md); for setup add the [initialization preview](references/initialization.md) |
+| Propose a Backlog, OpenSpec, Beads or planning mutation; edit references, project, import, explore before Backlog, reopen, coordinate multiple specs, or triage incoming work | [Select the operation](references/operations.md#select-the-operation) and its applicable procedures |
+| Check consistency or alignment | [Doctor](references/doctor.md), [diagnostics](references/diagnostics.md) |
+| Status, next, views or export | [Live queries](references/operations.md#live-queries), [diagnostics](references/diagnostics.md), [transitions](references/transitions.md) |
+| Cross-owner refinement, projection, application, promotion, archive, closure, or a requested cross-owner state report | [Transitions](references/transitions.md), [Doctor](references/doctor.md) |
+| Human-invoked original Wayfinder chart, resolve or fresh resume | [Grill integration](references/grilling-integration.md), [Wayfinder](references/wayfinding.md), [transitions](references/transitions.md) |
+| Host installation or original grilling-family installation/update compatibility | [Installation](references/installation.md); for the original family add [Grill integration](references/grilling-integration.md) |
 
-For worked examples of these routes in natural SDLC scenarios, see
-[references/examples.md](references/examples.md).
+A bounded factual lookup or inventory uses the [native roots](#native-roots-and-isolated-repositories)
+and [evidence rules](#evidence-at-existing-gates), including for a delegated
+lookup; a matched record's status is part of that finding. A requested owner
+status, next, view or export report uses the reporting route. For Backlog topic
+queries, apply [native topic fields and filters](references/native-artifacts.md#organizing-backlog-work).
+Product code, documentation and tests within approved scope use
+the applicable supporting discipline. A mechanical correction needs no separate semantic review. Bind the concrete
+target and payload to the actual grant, verify the result and apply the
+[commit policy](#commit-policy).
 
-Creating Beads issues from OpenSpec remains a cross-owner projection when
-its exact preview is already approved; that continuation still reads
-[references/transitions.md](references/transitions.md).
+For quick start and worked scenarios, see [examples](references/examples.md).
 
-Resolve each link relative to the file containing it, using its literal target.
-Before answering or acting, determine each required file's availability from
-actual complete read output for the bounded activity, not a handover's historical
-status. Reuse unchanged content already present in context. Read again when the
-source changes, the route needs another file, or content was lost or truncated:
+Resolve literal links from their containing file. Reuse unchanged instructions
+present in context. Read newly selected, changed or lost material. Before the
+first governed action, inspect the complete returned instructions in an earlier
+tool turn. This includes dispatch, a planned repair's preimage, parent-artifact
+inspection, native validation and mutation. Read-only route discovery remains
+permitted.
 
-1. Complete successful current read, with the returned content rather than
-   just a success code or claim: apply that file; its reading requirement
-   is satisfied even if the handover reports an earlier failure.
-2. Missing file or truncated current output: correct the path from its literal
-   link or this bundle's listing, or read the remaining content, then evaluate
-   the actual new output.
-3. Still unavailable after the attempted recovery: report the missing
-   instruction and stop the dependent action or report. The fallback reply
-   identifies what could not be completed and may repeat directly supplied
-   observations as facts. Do not derive owner selections, health results or
-   next-action recommendations from other references, including in a partial
-   status table. Unrelated activities are unaffected.
+A complete, untruncated read satisfies delivery; no particular display format
+is required. If output is clipped or coverage is uncertain, recover the required
+file or section in smaller consecutive ranges and inspect the returned coverage
+before relying on it. Size reads to the host's output budget. A command's success
+or requested output limit alone cannot establish delivery.
 
-Example: earlier `skill/ownership.md` returned `No such file or directory`;
-current `references/ownership.md` was read completely. Result: the instruction
-is available and must be applied, not reported missing.
-A plausible answer from another reference does not replace an unread file.
-This check needs no user approval or persisted checklist.
-
-Ownership defines task granularity and approval authority; operations defines
-root binding, exact previews, effect-based review, native commits, and bounded
-projection. Initialization supplies the setup preview; diagnostics supplies
-requested live reports and views.
-Apply those procedures, including already granted authorization, rather than
-deriving a workflow from this routing table.
+A complete current read supersedes a handover's earlier failed path.
+For a missing source, recover its literal path from the link or bundle listing
+and inspect the new output. If still unavailable, identify the missing
+instruction and stop the dependent action or report. The fallback can repeat
+directly supplied observations. Owner selections, health results and next
+actions require their actual procedure, including in partial status tables.
+Continue unrelated work. This check needs no user approval or read ledger.
 
 For storage requests, resolve the sibling private helper
 [scripts/storage.py](scripts/storage.py) and use it only during explicit skill
 invocation, following storage.md. It prepares collision metadata, not a native
 owner; continue through the selected owners' setup outline.
 
-## Missing tools
-
-Select applicable owners and methods before checking availability. Use the
-host's skill catalog and the discovery/recovery procedure in
-[installation.md](references/installation.md); query selected owner CLIs through
-their installed interfaces. Existing compatible sources may be shared or linked.
-
-[diagnostics.md](references/diagnostics.md#per-owner-result) defines results:
-`N/A` means unselected, `broken` means a selected required interface is missing,
-and `unknown` means the required fact could not be verified. Report the affected
-capability and continue independently authorized work.
-
-For an unavailable original method, use the request-dependent rule in
-[grilling-integration.md](references/grilling-integration.md#when-the-formal-method-is-unavailable).
-An installation or repair uses its exact effects and applicable existing
-approval; dependency discovery alone does not authorize host changes.
-
 ## Supporting disciplines
 
-SpeciFlow coordinates five components. Three are product owners (Backlog,
-OpenSpec, Beads) and two are supporting disciplines:
-
-- **Superpowers**: TDD, debugging, verification, implementation review.
-  Apply by native trigger before the bounded selected activity.
-- **Grill** (mattpocock/skills family): interviews, domain modeling,
-  research, prototyping, module design, guided wizards, agent-doc writing.
-  Apply when the activity involves clarification, design exploration, manual
-  human steps, or skill editing.
-
-Both install and invoke through the host's native skill interface — same
-pattern. Each shapes the bounded activity, then returns control to SpeciFlow.
-SpeciFlow retains cross-owner selection.
-
-Architectural or creative planning uses `superpowers:brainstorming`; for
-module interface design, compose with `mattpocock-skills:codebase-design`.
-Follow brainstorming's selected path including `superpowers:writing-plans`.
-Any SpeciFlow edit uses `superpowers:writing-skills` +
-`mattpocock-skills:writing-for-agents`. Manual human setup steps use
-`mattpocock-skills:wizard`.
-
-When clarification, domain work, research, prototyping, module design,
-manual steps, or skill editing applies, use
-[references/grilling-integration.md](references/grilling-integration.md).
-
-Wayfinder is a human-invoked entrypoint. After explicit invocation, apply
-[references/wayfinding.md](references/wayfinding.md) for its native owner
-binding.
+Apply Superpowers by its native trigger, including read-only verification.
+Architectural or creative planning uses `superpowers:brainstorming` and its
+selected path including `superpowers:writing-plans`. For module interface
+design, compose with `mattpocock-skills:codebase-design`. SpeciFlow edits use
+`superpowers:writing-skills` and `mattpocock-skills:writing-for-agents`.
+Manual human setup uses `mattpocock-skills:wizard`. Apply
+[Grill integration](references/grilling-integration.md) when its discipline
+is selected. Wayfinder requires explicit human invocation.

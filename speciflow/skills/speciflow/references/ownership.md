@@ -36,107 +36,8 @@ select owners. Diagnostics report unselected owners as `N/A`; a missing required
 interface makes a selected owner `broken`. If involvement is unclear from the
 requested work, clarify that scope rather than selecting all four by default.
 
-Use selected tools to the extent the work needs:
-
-| Concern | Native representation |
-| --- | --- |
-| Committed product initiative | A Backlog task expressing outcomes, scope, high-level requirements, DoD, NFRs, constraints, and priority. No implementation recipe. |
-| Specification and technical refinement | An OpenSpec change describing the technical solution, architecture, interfaces, derived requirements, scenarios, design, and authorized design-time plan/checklist. |
-| Concrete implementation | Beads issues decomposing that solution into independently verifiable results, with executable dependencies and references to the approved OpenSpec source. |
-| Multi-session Wayfinder work | A Beads parent/index and bounded child work linked to Backlog scope and current OpenSpec questions; semantic questions, answers, and rationale remain in OpenSpec. |
-
-When Backlog is selected for a committed initiative, search for and reuse its
-framing task; if missing, create it through the native CLI under the applicable
-approval. A brief supports that task and does not replace it. Product subtasks
-are useful for separately accepted outcomes, not copies of engineering steps.
-Use the installed task types and statuses; no custom epic type is required.
-For a question or mechanical edit, do not manufacture a three-tool hierarchy.
-
-Link the OpenSpec change to its Backlog task using native references or an
-artifact path and revision. Decompose by need, not one-to-one: a framing task
-may have several changes, and a specification task several implementation
-issues. Links carry provenance; the source owner keeps authority.
-
-Backlog never dictates the implementation: classes, algorithms, call sequences,
-batch sizes, and engineering steps belong in OpenSpec. Allowed change locations
-or architectural patterns may constrain the solution space without prescribing
-the solution. Missing implementation detail in Backlog is intentional, not a gap
-requiring a user decision. OpenSpec chooses and explains the solution within
-those boundaries, keeping technical contracts and scenarios in specifications
-and implementation details in its design/plan artifacts. Beads decomposes that
-approved solution; an atomic task has one independently verifiable result, not
-a fixed file count or a copied specification checklist.
-
-A native tool's optional plan field or default workflow does not change this
-allocation. Use a reference to OpenSpec where needed, not a second plan in
-Backlog. Do not silently remove or relocate an existing approved constraint
-because it was recorded at the wrong level; apply the amendment route below
-when its meaning would change.
-
-An external prerequisite does not erase the product commitment. Retain its
-reference and entry condition in the framing task using native fields or
-description. Use an existing appropriate Backlog status; when none expresses
-the condition, keep the task open and explain it in the description. This is
-product context, not a second executable blocker graph. If the user excludes
-upstream work from project scope, do not create an upstream task or Bead.
-
-Inspect what the user's restriction covers: creating implementation issues,
-authoring specification tasks, and starting work are distinct actions. A gate
-on one does not imply a gate on all. Retain unmet product intent while
-respecting each explicit restriction; never infer projection approval.
-
-Native tool edits remain authoritative. Never copy owner content into a SpeciFlow schema.
-Use native IDs or typed references when available; otherwise use an artifact
-path plus commit SHA, or the current user's approval of a dirty snapshot.
-Missing stable links are manual confirmed operations, not SpeciFlow IDs.
-
-### Organizing Backlog work
-
-For mixed-topic work, choose relevant native fields using the installed
-Backlog instructions and existing project conventions:
-
-| Need | Native Backlog field |
-| --- | --- |
-| Recognizable topic and intended outcome | Descriptive task title |
-| Durable product or workstream grouping | Configured project |
-| Topics and other cross-cutting facets | Labels |
-| A finite delivery outcome or stage shared by tasks | Milestone |
-| A separately accepted part of a larger product outcome | Parent task, following the granularity above |
-
-Use the fields that serve the request and are supported and configured;
-a simple backlog may need only descriptive titles and labels. Product grouping
-stays in Backlog; executable dependencies stay with their selected owner.
-For topic queries, use the corresponding native filters and views. Include the
-title or topic with an ID when a bare ID would obscure which work is meant,
-for example `TASK-3 — SpeciFlow: improve procedure reliability`.
-
-## Approved refinement
-
-Every cross-owner result must remain a refinement of the applicable approved
-upstream intent. Provenance identifies the source but does not prove complete
-coverage. The downstream owner may add detail within its authority, but may not
-narrow an outcome, discard required work at a blocker or intermediate
-milestone, or conceal an unresolved dependency.
-
-An exclusion, deferral, substitution, or new obligation requires the decision
-defined by [parent contract amendments](#parent-contract-amendments), recorded
-with the upstream owner. Validation, review, downstream acceptance, and
-implementation evidence do not supply that decision. Use the ephemeral comparison in
-[transitions.md](transitions.md); never persist a coverage table or SpeciFlow
-traceability record.
-
-Definitions, design answers, and rationale produced during an interview belong
-to the current OpenSpec context. Existing glossaries, context documents, ADRs,
-and code are project sources whose documented role must be read and respected;
-copying or updating one does not automatically make it canonical. Agreement on
-meaning, semantic review, and authorization for an exact mutation remain
-separate decisions.
-
-In Wayfinder, Beads owns the map relationship, dependency, readiness, claim,
-and completion of bounded decision work. Its native assignee identifies the
-claimant, not the semantic owner. A map and its resolution comments are indexes
-to owner results; neither may become a second product scope or design-answer
-store. Apply [wayfinding.md](wayfinding.md) after explicit human invocation.
+For native artifact selection, organization and cross-owner refinement, read
+[native-artifacts.md](native-artifacts.md).
 
 ## Review authority and scope discipline
 
@@ -293,67 +194,10 @@ not an authentication/access-control boundary merely because it uses words
 such as “identity”, “verification”, or “approval”. A parent requirement changing
 under a scoped substitution is not itself a transfer of scope ownership.
 
-## Pushback obligation
-
-User authority to decide and the agent's obligation to inform are not in
-conflict. Agreeing with a harmful decision is not respect — it is failure.
-
-When the user requests something that contradicts approved scope, removes
-a safety requirement, or skips a required step:
-
-1. **Consequence first**: State the specific harm — what breaks, what risk
-   increases, what compliance is lost. Not "I can't" but "here's what
-   happens."
-2. **Constructive alternative**: Offer a path that respects the user's
-   urgency while maintaining safety. "If encryption is blocking you, I
-   can implement the export with encryption using a simpler approach."
-3. **Explicit decision**: Make it clear the user is choosing between
-   options with known consequences, not just confirming a suggestion.
-
-The user may still override after seeing consequences — that is their
-authority. But the agent must ensure the decision is informed, not
-reflexive.
-
-## Mid-execution spec amendments
-
-When the user contradicts their own approved spec during execution:
-
-1. **Surface the contradiction explicitly**: "The approved spec says X,
-   you're now asking for Y. These conflict."
-2. **Assess impact on completed work**: Does the change require rework
-   on already-completed issues? State the cost.
-3. **Resolve at the highest affected owner**: Apply
-   [parent contract amendments](#parent-contract-amendments). Reuse a concrete
-   decision the user has already settled; grill only unresolved semantic
-   choices. Update Backlog first if product meaning changes, then OpenSpec and
-   dependent tasks through the existing preview, review, and mutation gates.
-4. **Batch when possible**: Multiple related changes can be previewed
-   together as one spec amendment. Unrelated changes are separate.
-   When changes arrive in rapid succession, collect related ones before
-   responding — a single compound preview is clearer than per-message
-   responses.
-5. **Assess compound impact**: When multiple amendments combine, the total
-   rework may exceed the sum of individual impacts. Present the compound
-   cost, not just each change in isolation.
-6. **Distinguish origin**: Four cases:
-   - "I changed my mind" → spec amendment (route through OpenSpec update)
-   - "I forgot what I approved" → reminder (continue as approved)
-   - Agent implemented something different from approved spec → **agent
-     error** — fix the code to match the spec, not the spec to match the
-     code. If the deviation was motivated by a real concern, raise it
-     through pushback obligation as a forward-looking proposal.
-   - Agent interpreted ambiguous spec differently from user's intent →
-     **spec clarification** — the spec was underspecified. Whether
-     the agent should have flagged the ambiguity before implementing
-     depends on how material and detectable it was: a subtle edge
-     case is a spec quality signal; an obvious fork in meaning that
-     the agent silently resolved is an agent error in judgment.
-     Either way: update the spec to resolve the ambiguity (via
-     OpenSpec amendment), then align implementation.
-
-"Just do it, don't make me go through the process" is the exact moment
-the process is most valuable — rapid untracked changes create the
-inconsistencies the process prevents.
+When a user instruction contradicts approved scope, removes a safety requirement
+or skips a required step, apply the [pushback obligation](operations.md#pushback-obligation).
+For a contradiction with an approved spec during execution, also apply
+[mid-execution spec amendments](operations.md#mid-execution-spec-amendments).
 
 ## Approval boundary
 

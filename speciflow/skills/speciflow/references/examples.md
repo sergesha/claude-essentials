@@ -3,6 +3,25 @@
 These show SpeciFlow responding to natural requests. The user never names
 internal tools; SpeciFlow detects the SDLC phase and proposes actions.
 
+## Quick start
+
+SpeciFlow coordinates your installed planning and execution tools through
+their native interfaces. Start with what you have:
+
+| What you have | What SpeciFlow can do |
+| --- | --- |
+| Nothing installed yet | Show a setup outline, help install tools one at a time |
+| Backlog.md | Track product intent, capture requirements, manage priority |
+| Backlog.md + OpenSpec | Add spec authoring, requirement refinement, design review |
+| All three + Beads/Dolt | Full cross-owner flow: spec → decomposition → executable graph |
+| + Superpowers | TDD, code review, verification, implementation discipline |
+| + Grill | Design interviews, domain modeling, research, prototyping |
+
+Invoke SpeciFlow when you need to coordinate across these tools — for
+example, turning a product idea into a tracked spec, or projecting an
+approved design into implementation tasks. Ask for `status` to see what
+is available and what is missing.
+
 ## Example 1 — New feature request
 
 **User:** "We need OAuth2 support in our API."
