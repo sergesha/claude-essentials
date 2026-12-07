@@ -34,12 +34,12 @@ block unrelated storage, planning Git, or native-owner setup.
 Storage `resolve` is a read-only path/metadata query; `init` creates the
 directory and metadata. Do not substitute resolution for initialization.
 Use the project-specific `data_root` and native-root locations from
-[storage.md](storage.md) and [operations.md](operations.md). Unobserved paths
+[storage.md](storage.md) and [native roots](../SKILL.md#native-roots-and-isolated-repositories). Unobserved paths
 remain symbolic, not approval-ready literal targets.
 
 Show known commit policy even when native effects remain uninspected. The
 automatic planning policy is conditional on a clean isolated mutation and no
-approved `commit: none`, as defined in operations. If native init already
+approved `commit: none`, as defined in the [commit policy](../SKILL.md#commit-policy). If native init already
 committed, do not add a duplicate commit. Beads retains its native Dolt policy.
 
 The outline is an ephemeral preview, not SpeciFlow state, a queue, or

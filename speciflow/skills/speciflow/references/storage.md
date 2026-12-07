@@ -19,7 +19,7 @@ or the supplied non-Git project root otherwise. The resolver returns distinct
 
 The `<data-root>` label in the other references means this returned `data_root`,
 not `storage_base`. Append `planning/` or `beads/` directly to it as described in
-[operations.md](operations.md); the `projects/<project-key>` segment is already
+[native roots](../SKILL.md#native-roots-and-isolated-repositories); the `projects/<project-key>` segment is already
 included. Use the resolver's literal paths in an exact preview, not paths
 reconstructed from labels.
 When repeating an observed path or identifier, reproduce it verbatim. For a

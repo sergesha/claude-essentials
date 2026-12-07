@@ -10,6 +10,22 @@ under [ownership.md](ownership.md#parent-contract-amendments). Its actual user
 answer is a prerequisite to dependent mutation, not a recommendation that
 review can waive. An exact settled user decision is reused. Ordinary technical
 refinement and covered repairs do not acquire a new interview gate.
+For other unresolved material conflicts needing a human choice, apply the
+same original method under the rule below.
+
+## Unresolved conflicts
+
+Inspect the actual conflicting instructions, owner contracts and settled
+decisions. Apply their established authority and investigate missing facts
+first. When a material conflict still needs a human choice between legitimate
+alternatives, execute the original `mattpocock-skills:grilling` with the user
+through the invocation steps below. Honor an explicitly authorized scoped
+respondent substitution only under the existing delegation rules and human-only
+limits in [ownership.md](ownership.md#delegation-for-autonomous-flows).
+Parent changes keep the amendment route. Neither grilling nor checklist
+completion can waive higher-priority constraints. Block only decision-dependent
+steps and continue independent covered work. A resolved precedence question or
+ordinary in-contract choice needs no interview.
 
 ## Method selection
 
@@ -87,6 +103,11 @@ prescribed actions, responses, and completion against the loaded original
 closure before any dependent owner amendment. Keep independently authorized
 work moving while the interview's prerequisite or answer is pending.
 
+The actual question, respondent's answer and final confirmation establish
+interview progress. Sending a question is not completing the interview. Resume
+from actual settled answers and keep unanswered branches open in the existing
+work record; no separate row for each message is required.
+
 An explicitly authorized subagent substitution changes the respondent, not the
 method. Run the delegated interaction in fresh contexts under the original
 skill. Recommendations required by that skill must arise in the clean interview
@@ -108,6 +129,13 @@ route results by type:
 
 For OpenSpec updates: present the exact spec change, apply the
 cross-owner mutation recipe, then continue to the next SpeciFlow action.
+
+Definitions, design answers, and rationale produced during an interview belong
+to the current OpenSpec context. Existing glossaries, context documents, ADRs,
+and code are project sources whose documented role must be read and respected;
+copying or updating one does not automatically make it canonical. Agreement on
+meaning, semantic review, and authorization for an exact mutation remain
+separate decisions.
 
 ## Composition with Superpowers
 
@@ -134,12 +162,12 @@ Reading an entrypoint's instructions is not the same as invoking it.
 ## When the formal method is unavailable
 
 Resolve the original source through the receiving host before choosing a fallback
-(see [installation.md](installation.md)). A readable file and a host-discovered
+(see [dependency discovery](installation.md#discover-reuse-or-recover-a-selected-dependency)). A readable file and a host-discovered
 method are separate checks.
 
 | Requested activity | Action when the required original method cannot be loaded |
 | --- | --- |
-| User selected the original method, the full method set, prohibited substitution, or the parent amendment route requires grilling | Report the unavailable original skill and pause that dependent activity. Recover the required method; do not replace it with an orchestrator-made interview or a different method. A later explicit user change to the requested method is a new instruction, never an inferred fallback. |
+| User selected the original method, the full method set, prohibited substitution, or a parent amendment or unresolved material conflict requires grilling | Report the unavailable original skill and pause that dependent activity. Recover the required method; do not replace it with an orchestrator-made interview or a different method. A later explicit user change to the requested method is a new instruction, never an inferred fallback. |
 | Ordinary clarification with no required original method | Use general interview principles and identify them as such. |
 
 Continue already-authorized independent work. Completing that work does not

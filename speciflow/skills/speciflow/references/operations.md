@@ -1,5 +1,24 @@
 # Direct operations
 
+## Select the operation
+
+For a proposed Backlog, OpenSpec, Beads or planning mutation, apply
+[approved mutations](#approved-mutations),
+[semantic review](#semantic-review),
+[commit policy](../SKILL.md#commit-policy) and
+[failure handling](#failure-handling). A required
+separate review uses the [review protocol](#required-review-protocol).
+A cross-owner mutation adds the [mutation recipe](#cross-owner-mutation-recipe).
+Apply the additional procedure when selecting its operation:
+
+- [Edit Backlog references](#backlog-references)
+- [Project OpenSpec to Beads](#openspec-to-beads-projection), including continuation of an already approved exact preview
+- [Import non-native sources](#importing-from-non-native-sources)
+- [Explore before committing scope](#exploratory-pre-backlog-work)
+- [Reopen work or change scope in bulk](#reopening-closed-work)
+- [Coordinate a decision across specifications](#multi-spec-coordination)
+- [Triage an idea, question or correction arriving mid-work](#incoming-items-during-execution)
+
 ## Native owners
 
 Use each owner through its native interface:
@@ -17,11 +36,7 @@ Use each owner through its native interface:
 before the bounded selected activity, then return control to SpeciFlow.
 Both install and apply through the host's native skill interface.
 
-**CLI knowledge reuse:** Read the installed interface and relevant operation
-help when first needed. Reuse complete help for the same executable/version and
-known operation during the activity. Refresh when the executable/version changes,
-syntax is unknown, output was incomplete, or the interface contradicts it.
-This never replaces current native-root and state checks before mutation.
+Use the [CLI help and root binding rules](../SKILL.md#native-roots-and-isolated-repositories).
 
 ### Backlog references
 
@@ -40,42 +55,12 @@ guard redirects recognized `task edit --ref` calls to these explicit operations.
 When the human explicitly invokes Wayfinder, also apply
 [wayfinding.md](wayfinding.md) for the native owner binding.
 
-## Native roots and isolated repositories
-
-Keep native-root selection at skill level, outside the storage helper. Accept
-only the unique, canonical root names `planning`, `backlog`, `openspec`,
-and `beads` (relative to the selected data root). An invocation-explicit root wins. Otherwise compare the already
-initialized deterministic root below the selected data root with the
-documented native root query or marker: one valid candidate is selected, two
-different candidates are `ambiguous`, and a similar directory name is not
-discovery. The deterministic roots are `<data-root>/planning`,
-`<data-root>/planning/backlog`, `<data-root>/planning/openspec`, and
-`<data-root>/beads`; never persist them in SpeciFlow metadata.
-
-Put only planning documents and configuration in the isolated `planning/` Git
-repository. Keep the Beads/Dolt native root in sibling `beads/`, verify it with
-`bd where`, and ensure planning Git cannot capture it. A Dolt commit and a
-planning Git commit are distinct owner effects. Product `.gitignore`, hooks,
-attributes, and Git configuration changes require separate approved product
-actions and are never init effects.
-
-Immediately before each Backlog, OpenSpec, Beads, or related planning or
-executable coordination mutation, verify the unique canonical owner root and
-bind the native command through an explicit root argument or that exact working
-directory. Stop if the root or binding is uncertain.
-
 ## Approved mutations
 
 Retrieve the concrete target and payload from available source and evidence
 before selecting an operation. A summary of prior approval or completed review
 does not supply details it omits; inspect those details without repeating the
 review or asking for unchanged authorization again.
-
-Before invoking an original method, inspect its actual closure for delegation,
-artifact, branch, commit, publication, and source-write effects. Include every
-proposed effect in the applicable exact preview below. The read-only interview
-needs no mutation approval; any covered prior authorization remains effective
-while its scope, target, payload, and effects are unchanged.
 
 For product framing, search native Backlog tasks as well as briefs before
 creation. Inspect configured fields, create or update the framing task through
@@ -86,7 +71,7 @@ level, and executable decomposition and status in Beads. Do not mirror task
 checkmarks or synthesize automatic cross-owner completion.
 Backlog contains no implementation recipe, including in a native plan field;
 link to the OpenSpec design/plan instead. Apply the
-[owner granularity](ownership.md#native-artifacts-and-granularity) contract.
+[owner granularity](native-artifacts.md) contract.
 
 When specification task authoring is explicitly deferred, keep the reason and
 resumption condition in the current proposal/design. Leave the task artifact
@@ -100,13 +85,13 @@ semantic task-content check.
 When asking the user to approve a written specification or implementation plan,
 apply [the decision-summary procedure](iterative-planning.md#present-a-specification-or-plan-for-approval)
 to the identified document before the question. Preserve the exact approval
-effects and existing grants under the approval boundary below.
+effects and existing grants under the [approval boundary](ownership.md#approval-boundary).
 
-### Cross-owner mutation recipe
+## Cross-owner mutation recipe
 
 For any action that crosses owner boundaries, follow these steps in order:
 
-1. **Preserve intent**: Complete the ephemeral check in
+1. [ ] **Preserve intent**: Complete the ephemeral check in
    [transitions.md](transitions.md) — verify every approved upstream item
    appears in the proposed downstream result and every added obligation has
    authority or is necessary implementation detail. A proposed parent semantic
@@ -115,18 +100,30 @@ For any action that crosses owner boundaries, follow these steps in order:
    (archive OpenSpec spec, mark Backlog task Done), run
    [doctor](doctor.md) first. Individual Beads issue close with passing
    code review and evidence does not need full doctor.
-2. **Inspect**: Read the target owner's documented lifecycle, current native
+2. [ ] **Inspect**: Read the target owner's documented lifecycle, current native
    state, root, revision, and dirty state.
-3. **Classify**: Determine whether the effect is a lifecycle transition
+3. [ ] **Classify**: Determine whether the effect is a lifecycle transition
    (create, apply, archive, close, claim, commit) or an in-state edit.
-4. **Preview**: Propose exactly one action with:
+4. [ ] **Preview**: Propose exactly one action with:
    - the documented owner operation (or editing interface for in-state edits)
    - for lifecycle transitions, the exact native lifecycle operation
    - the exact target, payload, and expected effects
    - source, effect coverage, and next action from the
      [approval boundary](ownership.md#approval-boundary)
-5. **Review**: Apply [semantic review](#semantic-review) for owner mutations.
-6. **Authorize**: Match the concrete preview's scope, target and effects to
+   Include the literal values of the fields to be written in that existing
+   preview or native draft. A prose summary of their meaning does not identify
+   the exact payload. No separate SpeciFlow artifact is needed.
+   Reuse a native draft when the owner supports one, or the exact native command
+   for a small change. Native dry-run output may omit fields: inspect the actual
+   proposed input as well. Choose the simplest supported form; a separate file
+   is not mandatory.
+   For text needing shell escaping, use either a supported native input file
+   or literal values passed through a structured argument list.
+   Review those input values, not a reconstruction through nested shell quotes.
+5. [ ] **Review**: Apply [semantic review](#semantic-review) for owner mutations.
+   When review is required, bind its verdict to those proposed field values
+   and its permitted use.
+6. [ ] **Authorize**: Match the concrete preview's scope, target and effects to
    the user's current or earlier instruction. An instruction to execute approved
    work through selected owners covers necessary execution records within that
    scope, even when their concrete payload is derived later. Preserve explicit
@@ -134,12 +131,19 @@ For any action that crosses owner boundaries, follow these steps in order:
    a product decision is unresolved, obtain only the missing authorization or
    decision before the dependent action; use the mandatory grilling route for
    unresolved parent semantic changes. Continue covered ready work.
-7. **Execute**: Use only the documented owner interface.
-8. **Verify**: Re-inspect native state after execution before reporting effects.
-   For lifecycle transitions (closing, completing, archiving): Superpowers
-   verification-before-completion must pass BEFORE the lifecycle transition.
+7. [ ] **Execute**: For lifecycle transitions (closing, completing, archiving),
+   Superpowers verification-before-completion must pass BEFORE the transition.
    A passing verification is a prerequisite, not a separate approval.
-9. **Commit**: Commit only native data in the approved data repository.
+   Then use only the documented owner interface with the same previewed field
+   values. Reuse those values instead of paraphrasing them after review. If the
+   payload differs, do not claim that its review is unchanged: restore the
+   reviewed values, or return the changed preview through the existing review
+   and authorization checks, reusing any still-valid grant. Native argument
+   escaping may differ when the resulting field values are identical.
+8. [ ] **Verify**: Re-inspect native state after execution before reporting effects.
+   Compare the stored field values literally with the same preview or native
+   input; command success and a plausible-looking readback do not prove a match.
+9. [ ] **Commit**: Commit only native data in the approved data repository.
 
 **Approval composition**: Supporting discipline approval (e.g., Superpowers
 code review passes) and owner mutation approval (e.g., close Beads issue)
@@ -174,9 +178,10 @@ Inspect the installed operation's documented effects and classify:
 with evidence from a completed code review are operational, not
 semantic — they don't change the meaning of the work. A separate
 semantic review is for changes that alter what the work IS (scope,
-requirements, dependencies, acceptance criteria).
+requirements, dependencies, acceptance criteria). When required, apply the
+[review protocol](#required-review-protocol).
 
-### Required review protocol
+## Required review protocol
 
 **Critical: use a separate clean-context subagent as reviewer.** The
 agent that did the work cannot review it — self-review is fundamentally
@@ -215,7 +220,7 @@ is the single definitive trigger — no separate rule overrides it.
 
 1. Select mode from the table above.
 2. Before specification/implementation-plan review or a completeness verdict,
-   apply [scope-review.md](scope-review.md). Supply its actual upper-source,
+   apply [scope review](scope-review.md) and [the report procedure](review-report.md). Supply their actual upper-source,
    decision, proposed-snapshot and full reused-verdict inputs in either mode;
    state the review purpose and require its report content, plus handoff content
    for an actual transfer, using the existing delivery form. Then spawn the
@@ -232,40 +237,14 @@ is the single definitive trigger — no separate rule overrides it.
 4. End review when no approved-scope blockers remain.
 5. Reuse an unchanged completed review together with its basis, purpose,
    remaining mandatory work and permitted downstream use under
-   [scope-review.md](scope-review.md#existing-report-and-downstream-handoff).
+   [the reporting procedure](review-report.md).
    State `Review: required — completed, no blockers` only within that boundary.
 
-### Evidence at existing gates
+## Evidence at existing gates
 
-For each required step, identify the current activity/artifact and the observable
-result: complete applicable instruction reads; actions/results prescribed by a
-selected original method; exact authorization; independent review of the relevant
-snapshot; verification output for that snapshot; and native post-mutation state.
-Reading a skill or saying it was applied is not evidence of method execution.
+See [evidence at existing gates](../SKILL.md#evidence-at-existing-gates).
 
-Reuse evidence while its scope, artifact and assumptions remain unchanged. A
-changed artifact needs relevant renewed checks; unchanged authorization remains
-valid. Check only the selected action's prerequisites, then verify the completed
-block at its existing review/milestone gate. No new tracker, transcript archive,
-review layer or approval ceremony is required.
-
-Missing or unreadable evidence is **unconfirmed**; an observed contrary action is
-an **observed violation**. Identify conflicting instructions separately and resolve
-their authority. Neither an unconfirmed prerequisite nor a violation passes a
-dependent gate. Complete unaffected authorized work.
-
-### Commit policy
-
-| Repository | Policy |
-| --- | --- |
-| `planning/` (isolated Git) | `commit: automatic` for clean mutations; `commit: none` if user approves |
-| Product, skill-source, `claude-essentials` | Manual commit only — never auto-commit |
-| Beads/Dolt | Use native Dolt commit behavior only |
-
-Include `commit: automatic` or `commit: none` in every planning preview.
-If `planning/` is not yet a Git repo, preview `git init` as a separate action.
-
-### Failure handling
+## Failure handling
 
 On failure, lost output, or uncertain result: stop, report native evidence
 and uncommitted changes. On a partial create: report returned IDs and preview
@@ -279,22 +258,22 @@ authoritative in its domain.
 
 ### Projection protocol
 
-1. **Read**: Inspect the actual user decisions and their approved linked
+1. [ ] **Read**: Inspect the actual user decisions and their approved linked
    snapshots, then analyze the OpenSpec requirements, tasks, and acceptance
    criteria. Resolve disputed authority from that evidence before preparing
    the preview; a worker's claim, committed plan, or review verdict is not
    a substitute for inspecting the grant.
-2. **Preview**: Present item-by-item proposed Beads issues with:
+2. [ ] **Preview**: Present item-by-item proposed Beads issues with:
    - bounded work description and verification criteria
    - dependency edges between issues
    - stable source reference back to the approved OpenSpec item
    - source, effect coverage, and next action from the
      [approval boundary](ownership.md#approval-boundary)
-3. **Deduplicate**: Search existing Beads issues by source reference. A
+3. [ ] **Deduplicate**: Search existing Beads issues by source reference. A
    shared reference identifies candidates, not duplicates — several
    implementation issues may refine one spec task. Reuse an ID only when
    its scope matches unambiguously.
-4. **Authorize the write**: Read or reuse the actual instruction and select
+4. [ ] **Authorize the write**: Read or reuse the actual instruction and select
    the applicable branch for each item:
    - A user instruction authorizes executing this work through selected owners
      or creating its execution records, or a delegated decision is within a
@@ -308,9 +287,13 @@ authoritative in its domain.
    An approved status, readiness, or technical review cannot select the first
    branch. Apply the [cross-owner authorization check](#cross-owner-mutation-recipe)
    to the actual grant, not an inferred “authorized projection” label.
-5. **Create**: Create only items covered by that authorization through native Beads writes.
-   Report returned native IDs.
-6. **Partial**: On partial creation, report completed IDs and preview
+5. [ ] **Create**: Pass that same preview through the existing
+   [mutation recipe](#cross-owner-mutation-recipe): apply its required review,
+   reuse the actual grant, execute the reviewed native draft or command, and
+   inspect the native result before reporting completion. Include provenance
+   fields in the preview rather than adding them after review. Report returned
+   native IDs; creating the issues does not complete their implementation.
+6. [ ] **Partial**: On partial creation, report completed IDs and preview
    only remaining items.
 
 ### Optional upstream integration
@@ -404,6 +387,68 @@ When a decision affects multiple approved specs or parallel workstreams:
 4. Preview all updates together so the user sees the full impact.
 5. Each spec update is still a separate owner mutation with separate
    authorization.
+
+## Pushback obligation
+
+User authority to decide and the agent's obligation to inform are not in
+conflict. Agreeing with a harmful decision is not respect — it is failure.
+
+When the user requests something that contradicts approved scope, removes
+a safety requirement, or skips a required step:
+
+1. **Consequence first**: State the specific harm — what breaks, what risk
+   increases, what compliance is lost. Not "I can't" but "here's what
+   happens."
+2. **Constructive alternative**: Offer a path that respects the user's
+   urgency while maintaining safety. "If encryption is blocking you, I
+   can implement the export with encryption using a simpler approach."
+3. **Explicit decision**: Make it clear the user is choosing between
+   options with known consequences, not just confirming a suggestion.
+
+The user may still override after seeing consequences — that is their
+authority. But the agent must ensure the decision is informed, not
+reflexive.
+
+## Mid-execution spec amendments
+
+When the user contradicts their own approved spec during execution:
+
+1. **Surface the contradiction explicitly**: "The approved spec says X,
+   you're now asking for Y. These conflict."
+2. **Assess impact on completed work**: Does the change require rework
+   on already-completed issues? State the cost.
+3. **Resolve at the highest affected owner**: Apply
+   [parent contract amendments](ownership.md#parent-contract-amendments). Reuse a concrete
+   decision the user has already settled; grill only unresolved semantic
+   choices. Update Backlog first if product meaning changes, then OpenSpec and
+   dependent tasks through the existing preview, review, and mutation gates.
+4. **Batch when possible**: Multiple related changes can be previewed
+   together as one spec amendment. Unrelated changes are separate.
+   When changes arrive in rapid succession, collect related ones before
+   responding — a single compound preview is clearer than per-message
+   responses.
+5. **Assess compound impact**: When multiple amendments combine, the total
+   rework may exceed the sum of individual impacts. Present the compound
+   cost, not just each change in isolation.
+6. **Distinguish origin**: Four cases:
+   - "I changed my mind" → spec amendment (route through OpenSpec update)
+   - "I forgot what I approved" → reminder (continue as approved)
+   - Agent implemented something different from approved spec → **agent
+     error** — fix the code to match the spec, not the spec to match the
+     code. If the deviation was motivated by a real concern, raise it
+     through pushback obligation as a forward-looking proposal.
+   - Agent interpreted ambiguous spec differently from user's intent →
+     **spec clarification** — the spec was underspecified. Whether
+     the agent should have flagged the ambiguity before implementing
+     depends on how material and detectable it was: a subtle edge
+     case is a spec quality signal; an obvious fork in meaning that
+     the agent silently resolved is an agent error in judgment.
+     Either way: update the spec to resolve the ambiguity (via
+     OpenSpec amendment), then align implementation.
+
+"Just do it, don't make me go through the process" is the exact moment
+the process is most valuable — rapid untracked changes create the
+inconsistencies the process prevents.
 
 ## Incoming items during execution
 

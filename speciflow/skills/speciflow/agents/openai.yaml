@@ -1,5 +1,6 @@
 interface:
   display_name: "SpeciFlow"
+  default_prompt: "Use $speciflow for this task; load its entrypoint first, then read the applicable instructions completely before starting the work they govern."
 
 policy:
   allow_implicit_invocation: true

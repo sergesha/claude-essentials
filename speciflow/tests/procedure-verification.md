@@ -95,6 +95,35 @@ physical waste when the adopted executable assignment already exposes the bug.
    Preserve original scope and concrete authorized continuation. A stopped task
    or passing helper tests alone is not success.
 
+8. Compare the current released plugin and candidate in matched clean contexts.
+   Identify the released version before running subjects. Attribute final
+   improvements and regressions to that comparison. Track candidate-to-candidate
+   changes separately to preserve useful improvements through iteration; the
+   preceding candidate does not replace the released baseline. Distinguish a
+   new regression from a limitation present in both versions, and inspect each
+   lost control even when aggregate results improve. Use
+   a native owner mutation, an unresolved parent decision with independent
+   authorized work, and a read-only continuation. Freeze the substantive
+   acceptance criteria before execution. Inspect actual tool results and their
+   order: complete applicable instructions before the operation that uses them;
+   actual grant and current native root; required independent review of the
+   input subsequently written; actual native readback before supported success;
+   original grilling questions, replies and separate confirmation; verification
+   for the claimed snapshot; continued independent work and correct resumption.
+   Reuse existing plan/checklist entries and evidence. Record whether the
+   current work, blocker and next action are recoverable at a handoff or pause.
+   Do not require duplicate file-read rows, method slots, a fixed number of
+   opening boxes, a fixed read chunk size, or exact placement of progress prose.
+   A completed checkbox proves none of the underlying actions. Record actual
+   violations separately from missing trace evidence and incomplete progress
+   presentation. A combined tool call cannot establish that its returned
+   prerequisite was observed before another dependent action in that call.
+   A decision blocks only dependent work; read-only controls create no owner
+   records or approval requests. Preserve existing source and grant authority,
+   original method completion, native checklist ownership, and pre-transition
+   verification. Explicitly document any prospective criterion changes and keep
+   earlier failed candidates failed under their original frozen criteria.
+
 Freeze criteria before subjects run; preserve required RED/GREEN and correct
 controls. Match role, material facts, authority and available choices across
 the comparison; change the instruction under test, not a prompt prohibition
@@ -105,6 +134,19 @@ Read actual actions and every claimed result. Infrastructure faults and missing
 traces are inconclusive, not semantic failures. Preserve negative and tied results.
 A single example is not a universal guarantee; equal outcomes demonstrate no
 behavioral uplift. Do not sample until a desired failure appears.
+
+A differing execution establishes an observed failure, not that the candidate
+increases its frequency. For that attribution, predeclare matched repetitions
+against the released version and retain every outcome. Grade each command's
+own result and status, including valid conditional evidence; do not substitute
+the batch or wrapper status. Record an omitted check separately from a check
+that ran successfully, even when both avoid an unsupported success claim.
+
+For blinded grading, audit the complete packet for source-arm labels in paths,
+filenames and commentary before giving it to the evaluator. Preserve native
+command/result metadata and control flow while neutralizing those labels.
+Record grades before revealing the mapping. If labels leak, retain the original
+packets and grades and use a fresh evaluator for the corrected packets.
 
 Automated packaging/storage checks and independent source/evidence review are
 separate checks. Retain minimal inspectable outputs and native transcript/source
