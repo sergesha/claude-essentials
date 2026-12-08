@@ -3,7 +3,7 @@
   "continuous-learning": "0.3.0",
   "redis-memory-mcp": "0.15.1",
   "lockstep": "0.3.1",
-  "speciflow": "0.8.6",
+  "speciflow": "0.8.7",
   "code-intel": "0.3.8",
   "knowledge-atlas": "0.6.0"
 }

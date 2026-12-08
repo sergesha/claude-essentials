@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.7](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.6...speciflow-v0.8.7) (2026-12-08)
+
+
+### Bug Fixes
+
+* **speciflow:** require a visible process checklist ([#185](https://github.com/sergesha/claude-essentials/issues/185)) ([47a7bbe](https://github.com/sergesha/claude-essentials/commit/47a7bbe2107103b9c426c1fb7915290412aab551))
+
 ## [0.8.6](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.5...speciflow-v0.8.6) (2026-12-07)
 
 
