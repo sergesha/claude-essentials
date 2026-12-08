@@ -49,12 +49,26 @@ language, locale and existing examples alone do not establish an exception.
 
 ## Working order
 
-**First action after loading this skill: publish the process checklist.** Use
-the host's available task/plan tool, or Markdown checkboxes in conversation.
-Start with required reading and the requested outcomes. Complete the reading,
-then update the checklist with the selected component's applicable steps,
-completion criteria and actual blockers before any governed action. Reference
-existing owner tasks; their existence does not establish a process checklist.
+**First action of each SpeciFlow work turn: select the checklist mode from the
+tools actually offered by the host.**
+- **Native plan tool offered:** create or reconcile the checklist. In Claude use
+  `TaskCreate` for new steps and `TaskList` on continuation, then `TaskUpdate`
+  for changes. In Codex use its offered plan tool. Obtain the planning result
+  before issuing any other work tool call (including reads, checks and delegation).
+- **No native plan tool offered, or planning call unavailable:** publish the
+  current Markdown checklist before any further work tools, including on
+  continuation. Select this branch directly when the tool is absent.
+
+Keep required reading separate from requested outcomes. In that checklist
+item list the applicable files/sections from [required reading](#required-reading)
+and selected original methods, with each pending or read. Mark each read only
+after receiving its complete contents (or identifying the complete material
+already in context); leave the item pending until every selected source is
+accounted for. Add newly selected sources before their dependent work.
+Incorporate applicable component steps and completion criteria after reading.
+Reuse native owner tasks by reference and
+retain completed entries and evidence that remain valid. Update changed inputs
+and pending items before their dependent action.
 
 Apply [required reading](#required-reading), including recovery of clipped
 output, before the first action governed by the selected procedure.
@@ -85,8 +99,9 @@ cannot complete that delegation.
 
 Update the visible checklist as results change what is complete, blocked or next,
 before moving to a dependent step and at handoff, pause or resume. Mark a step
-complete only after inspecting its evidence; identify the actual result or artifact
-beside the completed item. Keep pending prerequisites visible.
+complete only when the inspected evidence establishes its outcome for the
+selected target and scope; identify that result or artifact beside the item.
+An attempted check, wrong root or missing evidence leaves its outcome pending.
 An unanswered question or outstanding review stays pending. Before a completion
 claim or dependent transition, inspect the required verification and native
 readback; [Doctor](references/doctor.md) applies at its existing milestone gates.
@@ -117,6 +132,15 @@ help when first needed. Reuse complete help for the same executable/version and
 known operation during the activity. Refresh when the executable/version changes,
 syntax is unknown, output was incomplete, or the interface contradicts it.
 This never replaces current native-root and state checks before mutation.
+
+For selected Backlog, OpenSpec or Beads without an invocation-explicit or
+already verified current native or data root, read [storage.md](references/storage.md) and run the private
+[scripts/storage.py](scripts/storage.py) `resolve PROJECT [--base BASE]`
+for the selected project. Inspect its actual result before selecting roots or
+reporting their absence. Use its literal `data_root`; `metadata_status` alone
+does not establish owner existence. Verify the selected native root below.
+Read-only resolve is allowed whenever this active skill needs storage discovery;
+initialization remains an explicitly invoked, separately authorized operation.
 
 Keep native-root selection at skill level, outside the storage helper. Accept
 only the unique, canonical root names `planning`, `backlog`, `openspec`,
@@ -222,18 +246,19 @@ Read-only discovery can establish which route applies.
 | Present a written specification or implementation plan for approval | [Decision summary](references/iterative-planning.md#present-a-specification-or-plan-for-approval), [approved mutations](references/operations.md#approved-mutations) |
 | Review a specification or implementation plan, judge whole-outcome completeness, reuse or transfer a review | [Scope review](references/scope-review.md), [report and downstream handoff](references/review-report.md), [required review protocol](references/operations.md#required-review-protocol) when conducting a separate review |
 | Conduct a separate review, including implementation or code review | [Scope review](references/scope-review.md), [required review protocol](references/operations.md#required-review-protocol) |
-| Setup or initialization; storage selection alone | [Storage](references/storage.md); for setup add the [initialization preview](references/initialization.md) |
+| Setup or initialization; storage selection; selected Backlog/OpenSpec/Beads root not yet established | [Storage](references/storage.md); for setup add the [initialization preview](references/initialization.md) |
 | Propose a Backlog, OpenSpec, Beads or planning mutation; edit references, project, import, explore before Backlog, reopen, coordinate multiple specs, or triage incoming work | [Select the operation](references/operations.md#select-the-operation) and its applicable procedures |
 | Check consistency or alignment | [Doctor](references/doctor.md), [diagnostics](references/diagnostics.md) |
-| Status, next, views or export | [Live queries](references/operations.md#live-queries), [diagnostics](references/diagnostics.md), [transitions](references/transitions.md) |
+| Report current owner state (including a single owner’s changes and outstanding tasks), next, views or export | [Live queries](references/operations.md#live-queries), [diagnostics](references/diagnostics.md), [transitions](references/transitions.md) |
 | Cross-owner refinement, projection, application, promotion, archive, closure, or a requested cross-owner state report | [Transitions](references/transitions.md), [Doctor](references/doctor.md) |
 | Human-invoked original Wayfinder chart, resolve or fresh resume | [Grill integration](references/grilling-integration.md), [Wayfinder](references/wayfinding.md), [transitions](references/transitions.md) |
 | Host installation or original grilling-family installation/update compatibility | [Installation](references/installation.md); for the original family add [Grill integration](references/grilling-integration.md) |
 
 A bounded factual lookup or inventory uses the [native roots](#native-roots-and-isolated-repositories)
 and [evidence rules](#evidence-at-existing-gates), including for a delegated
-lookup; a matched record's status is part of that finding. A requested owner
-status, next, view or export report uses the reporting route. For Backlog topic
+lookup; a matched record's status is part of that finding. The reporting
+row applies even when the report is restricted to one owner; it is not the
+cross-owner transition route. For Backlog topic
 queries, apply [native topic fields and filters](references/native-artifacts.md#organizing-backlog-work).
 Product code, documentation and tests within approved scope use
 the applicable supporting discipline. A mechanical correction needs no separate semantic review. Bind the concrete
@@ -249,8 +274,9 @@ tool turn. This includes dispatch, a planned repair's preimage, parent-artifact
 inspection, native validation and mutation. Read-only route discovery remains
 permitted.
 
-A complete, untruncated read satisfies delivery; no particular display format
-is required. If output is clipped or coverage is uncertain, recover the required
+Use the host's file-reading tool when available for required instructions.
+A denied read leaves the reading item pending; recover it before dependent
+work. A complete, untruncated read satisfies delivery. If output is clipped or coverage is uncertain, recover the required
 file or section in smaller consecutive ranges and inspect the returned coverage
 before relying on it. Size reads to the host's output budget. A command's success
 or requested output limit alone cannot establish delivery.
@@ -262,11 +288,6 @@ instruction and stop the dependent action or report. The fallback can repeat
 directly supplied observations. Owner selections, health results and next
 actions require their actual procedure, including in partial status tables.
 Continue unrelated work. This check needs no user approval or read ledger.
-
-For storage requests, resolve the sibling private helper
-[scripts/storage.py](scripts/storage.py) and use it only during explicit skill
-invocation, following storage.md. It prepares collision metadata, not a native
-owner; continue through the selected owners' setup outline.
 
 ## Supporting disciplines
 

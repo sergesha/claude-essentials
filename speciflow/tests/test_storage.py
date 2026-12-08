@@ -88,6 +88,26 @@ def test_metadata_status_is_missing_valid_or_invalid(tmp_path: Path) -> None:
     assert invalid["metadata_status"] == "invalid"
 
 
+def test_resolve_populated_root_with_missing_metadata_is_read_only(tmp_path: Path) -> None:
+    project = tmp_path / "product"
+    project.mkdir()
+    base = tmp_path / "storage"
+    resolved = result("resolve", project, "--base", base)
+    data_root = Path(resolved["data_root"])
+    existing = data_root / "planning" / "openspec" / "changes" / "existing" / "tasks.md"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"- [ ] Existing task\n")
+    before = set(tmp_path.rglob("*"))
+
+    found = result("resolve", project, "--base", base)
+
+    assert found["data_root"] == resolved["data_root"]
+    assert found["metadata_status"] == "missing"
+    assert existing.read_bytes() == b"- [ ] Existing task\n"
+    assert not Path(found["metadata_path"]).exists()
+    assert set(tmp_path.rglob("*")) == before
+
+
 def test_init_adopts_populated_root_without_touching_native_bytes(tmp_path: Path) -> None:
     project, base = tmp_path / "project", tmp_path / "base"
     project.mkdir()
