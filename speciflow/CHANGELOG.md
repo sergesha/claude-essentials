@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.8](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.7...speciflow-v0.8.8) (2026-12-08)
+
+
+### Bug Fixes
+
+* **speciflow:** reconcile process checklists and resolve native storage roots ([#187](https://github.com/sergesha/claude-essentials/issues/187)) ([1e5f805](https://github.com/sergesha/claude-essentials/commit/1e5f805ab08ad5928493fc86544c21fc0e16cea8))
+
 ## [0.8.7](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.6...speciflow-v0.8.7) (2026-12-08)
 
 
