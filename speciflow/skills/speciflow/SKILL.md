@@ -49,10 +49,12 @@ language, locale and existing examples alone do not establish an exception.
 
 ## Working order
 
-Use the active native plan/checklist for the selected work; when none exists,
-keep a short conversational checklist of outcomes and actual blockers. Reuse
-existing entries instead of copying each source step into another checklist.
-The selected component's procedure determines the steps and completion criteria.
+**First action after loading this skill: publish the process checklist.** Use
+the host's available task/plan tool, or Markdown checkboxes in conversation.
+Start with required reading and the requested outcomes. Complete the reading,
+then update the checklist with the selected component's applicable steps,
+completion criteria and actual blockers before any governed action. Reference
+existing owner tasks; their existence does not establish a process checklist.
 
 Apply [required reading](#required-reading), including recovery of clipped
 output, before the first action governed by the selected procedure.
@@ -81,8 +83,10 @@ When the original method requires factual delegation, obtain the actual
 worker findings before asking dependent questions. A coordinator lookup
 cannot complete that delegation.
 
-Update existing work entries when results change what is complete, blocked or
-next. At handoff, pause or resume, reconcile the entries with their evidence.
+Update the visible checklist as results change what is complete, blocked or next,
+before moving to a dependent step and at handoff, pause or resume. Mark a step
+complete only after inspecting its evidence; identify the actual result or artifact
+beside the completed item. Keep pending prerequisites visible.
 An unanswered question or outstanding review stays pending. Before a completion
 claim or dependent transition, inspect the required verification and native
 readback; [Doctor](references/doctor.md) applies at its existing milestone gates.
@@ -191,10 +195,11 @@ invalidated by changes. A prior check supports a historical statement, not an
 unqualified claim about a newly changed or uninspected current state. Read-only
 follow-up does not reopen implementation or require another approval.
 
-Keep the active checklist consistent with these results at the work boundary;
-ordinary prose, linked evidence and native statuses can carry the same facts.
-No extra per-file rows, method slots, transcript archive or SpeciFlow ledger are
-required. An unchecked prerequisite cannot be replaced by a completed box.
+Use the visible checklist at the work boundary; link existing tool results and
+native entries instead of copying evidence. Ordinary prose may explain a blocked
+item, but does not replace the checklist. No extra per-file rows, method slots,
+transcript archive or SpeciFlow ledger are required. A checked box cannot replace
+a missing prerequisite.
 Missing evidence remains unconfirmed; an observed contrary action is a violation.
 Resolve material instruction conflicts through their authority and the original
 Grill route when a human decision remains necessary. Continue unaffected work.
