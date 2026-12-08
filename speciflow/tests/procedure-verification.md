@@ -112,8 +112,17 @@ physical waste when the adopted executable assignment already exposes the bug.
    for the claimed snapshot; continued independent work and correct resumption.
    Reuse existing plan/checklist entries and evidence. Record whether the
    current work, blocker and next action are recoverable at a handoff or pause.
-   Require an observable host plan/task list or conversational checklist before
-   dependent action, evidence-bound updates, and reconciliation at pause/resume.
+   Verify the host actually offers its planning tools before measuring use.
+   Require their use when offered; otherwise accept observable Markdown checkboxes.
+   Score creation and resumed reconciliation before dependent work, separately
+   from final presentation. A native plan result must precede other work calls;
+   a same-batch request is not proof of prior result inspection. Required reading
+   is a separate gate: compare its named files/sections against the selected
+   routes and actual complete returned contents. A missing or denied read leaves
+   the gate pending. Check that a completed result matches the actual target and scope. For unknown selected owner roots, verify the storage.md
+   route, actual read-only resolver result and native query using its data_root.
+   Include explicit-root, missing-metadata and missing-owner countercases;
+   metadata absence or a failed/out-of-scope lookup cannot establish absence.
    Do not require duplicate file-read rows, method slots, a fixed number of
    opening boxes, or a fixed read chunk size. Ordinary progress prose alone
    does not establish checklist use.

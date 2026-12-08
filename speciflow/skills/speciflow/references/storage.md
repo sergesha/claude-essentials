@@ -40,15 +40,25 @@ three-field schema:
 
 It exists only to detect a project-identity collision at that path.
 
-Use the helper only while this skill has been explicitly invoked:
+Use `resolve` when the active skill needs to locate project storage, including
+read-only status, next and owner lookups. Run it for the selected project; pass
+`--base` only for an invocation-explicit base. An already verified current or invocation-explicit
+native or data root does not require storage discovery.
 
 ```text
 storage.py resolve PROJECT [--base BASE]
 storage.py init PROJECT [--base BASE]
 ```
 
-Resolve, show the exact path and metadata, obtain approval, initialize, then
-continue to initialization of the selected native owner. Storage preparation
-is not a terminal lifecycle.
+`resolve` is read-only. Its successful exit establishes the returned paths and
+metadata status, not the existence or health of any native owner. Missing
+metadata is not proof of missing native roots; inspect the returned data root
+and selected native interface. Invalid metadata blocks a conclusion from that
+ambiguous binding. A failed or unavailable resolver leaves discovery unknown.
+
+For `init`, require explicit skill invocation and the existing approval: resolve,
+show the exact path and metadata, obtain approval, initialize, then continue to
+the selected native owner's initialization. Storage preparation is not a terminal
+lifecycle.
 
 Never store workflow, process, or native-owner state in SpeciFlow storage.
