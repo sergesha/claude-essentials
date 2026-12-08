@@ -112,8 +112,11 @@ physical waste when the adopted executable assignment already exposes the bug.
    for the claimed snapshot; continued independent work and correct resumption.
    Reuse existing plan/checklist entries and evidence. Record whether the
    current work, blocker and next action are recoverable at a handoff or pause.
+   Require an observable host plan/task list or conversational checklist before
+   dependent action, evidence-bound updates, and reconciliation at pause/resume.
    Do not require duplicate file-read rows, method slots, a fixed number of
-   opening boxes, a fixed read chunk size, or exact placement of progress prose.
+   opening boxes, or a fixed read chunk size. Ordinary progress prose alone
+   does not establish checklist use.
    A completed checkbox proves none of the underlying actions. Record actual
    violations separately from missing trace evidence and incomplete progress
    presentation. A combined tool call cannot establish that its returned
