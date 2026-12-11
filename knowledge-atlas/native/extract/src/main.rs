@@ -62,13 +62,22 @@ fn native(mode: &str, input: &serde_json::Value) -> Result<serde_json::Value, St
     let string = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
     let examples: Vec<Vec<String>>=rows.iter().map(|r| r["examples"].as_array().map(|a|a.iter().map(string).collect()).unwrap_or_default()).collect();
     let quotes: Vec<Vec<String>>=rows.iter().map(|r| r["quotes"].as_array().map(|a|a.iter().map(string).collect()).unwrap_or_default()).collect();
-    let descriptions: Vec<String>=catalog.iter().map(|c|format!("{} Subject: {}. Object: {}.",c["definition"].as_str().unwrap_or(""),c["subject_role"].as_str().unwrap_or(""),c["object_role"].as_str().unwrap_or(""))).collect();
+    fn classes<'a>(entry: &'a serde_json::Value, field: &str) -> Vec<&'a str> {
+        entry["typed"][field].as_array().or_else(|| entry["native_proposal"][field].as_array())
+            .map(|v| v.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default()
+    }
+    let descriptions: Vec<String>=catalog.iter().map(|c| {
+        let mut description = format!("{} Subject: {}. Object: {}.",c["definition"].as_str().unwrap_or(""),c["subject_role"].as_str().unwrap_or(""),c["object_role"].as_str().unwrap_or(""));
+        if let Some(datatype) = c["typed"]["datatype"].as_str() { description.push_str(&format!(" Datatype: {datatype}.")); }
+        if let Some(unit) = c["typed"]["declared_unit"].as_str() { description.push_str(&format!(" Declared unit: {unit}.")); }
+        description
+    }).collect();
     let candidates = |object_is_value: bool, selected: Option<&Vec<serde_json::Value>>| catalog.iter().zip(&descriptions)
         .filter(|(c,_)| c["kind"].as_str().unwrap_or("relation") == if object_is_value {"attribute"} else {"relation"})
         .filter(|(c,_)| selected.is_none_or(|ids| ids.iter().any(|id| id.as_str() == c["id"].as_str())))
         .map(|(c,d)|pa::PropertyCandidate {
-        key:c["id"].as_str().unwrap(),label:c["id"].as_str().unwrap(),description:d,
-        kind:c["kind"].as_str().unwrap_or("relation"),temporal:c["temporal"].as_str().unwrap_or("unspecified"),domains:vec![],ranges:vec![],via:vec![]
+        key:c["id"].as_str().unwrap(),label:c["label"].as_str().unwrap_or(c["id"].as_str().unwrap()),description:d,
+        kind:c["kind"].as_str().unwrap_or("relation"),temporal:c["temporal"].as_str().unwrap_or("unspecified"),domains:classes(c,"domains"),ranges:classes(c,"ranges"),via:vec![]
     }).collect();
     let items:Vec<_>=rows.iter().enumerate().map(|(i,r)|pa::PhraseItem {
         id:r["id"].as_i64().unwrap(),phrase:r["phrase"].as_str().unwrap_or(""),subject_class:None,object_class:None,
@@ -83,7 +92,7 @@ fn native(mode: &str, input: &serde_json::Value) -> Result<serde_json::Value, St
         },
         "proposal_prepare"=> {
             let signatures:Vec<_>=items.iter().map(|i|oa::OpenSignature{id:i.id,phrase:i.phrase,subject_class:None,object_class:None,object_is_value:i.object_is_value,statement_count:1,examples:i.examples,quotes:i.quotes}).collect();
-            let glossary=oa::Glossary{classes:vec![],others:vec![],properties:catalog.iter().zip(&descriptions).map(|(c,d)|(c["id"].as_str().unwrap(),c["id"].as_str().unwrap(),c["kind"].as_str().unwrap_or("relation"),vec![],vec![],d.as_str())).collect()};
+            let glossary=oa::Glossary{classes:vec![],others:vec![],properties:catalog.iter().zip(&descriptions).map(|(c,d)|(c["id"].as_str().unwrap(),c["label"].as_str().unwrap_or(c["id"].as_str().unwrap()),c["kind"].as_str().unwrap_or("relation"),classes(c,"domains"),classes(c,"ranges"),d.as_str())).collect()};
             Ok(serde_json::to_value(oa::build_proposal_messages(&signatures,&[],&glossary,&[],language)).unwrap())
         },
         "proposal_parse"=> {
@@ -109,6 +118,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn actual_native_prompt_sees_admitted_typed_metadata() {
+        let input=serde_json::json!({"items":[{"id":0,"phrase":"revenue","object_is_value":true,"quotes":["$5 billion"]}],"catalog":[{"id":"annual_revenue","label":"Annual revenue","kind":"attribute","definition":"Total revenue","typed":{"datatype":"number","declared_unit":"USD million","domains":["organization"],"ranges":[]}}]});
+        for mode in ["phrase_prepare","proposal_prepare"] {
+            let messages=native(mode,&input).unwrap(); let prompt=messages[1]["content"].as_str().unwrap();
+            assert!(prompt.contains("annual_revenue"));
+            assert!(prompt.contains("Annual revenue"));
+            assert!(prompt.contains("Datatype: number"));
+            assert!(prompt.contains("Declared unit: USD million"));
+            assert!(prompt.contains("organization"));
+        }
+    }
     #[test]
     fn proposal_language_is_explicit_and_does_not_change_source_quotes() {
         let mut input=serde_json::json!({"items":[{"id":0,"phrase":"数量","examples":["设备 重量"],"quotes":["Вес 5 кг; weight 5 kg; 重量5公斤"]}],"catalog":[]});

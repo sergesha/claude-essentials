@@ -17,6 +17,28 @@ def key(kind,value):
     return kind+'-'+hashlib.sha256(value.encode()).hexdigest()[:24]
 
 
+def normalized_graph_fields(row, package_id):
+    """Derived fields for a reviewed qualified view, scoped to exact type meaning."""
+    view=row.get('typed_view')
+    if not view or view['normalization']['state']!='qualified':return {}
+    normal=view['normalization'];value=normal['value'];datatype=normal['datatype']
+    fields={'normalized_type_scope':f"{package_id}:{view['type_id']}:{view['definition_digest']}",
+            'normalized_type_decision':view['type_decision_id'],
+            'normalized_datatype':datatype,
+            'normalized_uncertainty':'approximate' if value.get('approximate') else 'exact'}
+    if datatype=='number':
+        fields.update(normalized_number=value['decimal'],normalized_unit=value['unit'] or 'unitless',
+                      normalized_scale=str(value['scale_power']),
+                      normalized_precision=f"{value['source_precision']['scale_power']}:{value['source_precision']['decimal_places']}")
+    elif datatype=='date':
+        fields['normalized_precision']=value['precision']
+        if 'utc' in value:fields['normalized_instant']=value['utc']
+        else:fields['normalized_date_text']=value['calendar_or_datetime']
+    elif datatype=='text':fields['normalized_text']=value['text']
+    else:raise ValueError('unsupported qualified normalization datatype')
+    return fields
+
+
 def _local_records(snapshot,commit):
     """Retain original payloads; links do not infer acceptance or valid time."""
     manifest=snapshot['manifest']
@@ -118,6 +140,8 @@ def _local_records(snapshot,commit):
                        [statement_id,*endpoints])
             doc['subject']=endpoints[0]
             if not attribute:doc['object']=endpoints[1]
+            if attribute and doc['status']=='accepted':
+                doc.update(normalized_graph_fields(row,manifest['package_id']))
     from .relations import core_catalog
     defined_types={t['id']:t for t in (bundle['catalog'] if bundle else core_catalog())}
     semantic=snapshot.get('knowledge_records', [])
@@ -244,7 +268,10 @@ def record_schema(*, embed=True):
             'recorded_at':'xsd:dateTime','links':{'@type':'Set','@class':'Record'},
             **{f:{'@type':'Optional','@class':'Record'} for f in ('subject','object')},
             **{f:{'@type':'Optional','@class':'xsd:string'} for f in ('source_time','valid_from','valid_to','valid_time_text')},
-            'accepted_at':{'@type':'Optional','@class':'xsd:dateTime'}}
+            'accepted_at':{'@type':'Optional','@class':'xsd:dateTime'},
+            **{f:{'@type':'Optional','@class':'xsd:string'} for f in ('normalized_type_scope','normalized_type_decision','normalized_datatype','normalized_uncertainty','normalized_unit','normalized_scale','normalized_precision','normalized_date_text','normalized_text')},
+            'normalized_number':{'@type':'Optional','@class':'xsd:decimal'},
+            'normalized_instant':{'@type':'Optional','@class':'xsd:dateTime'}}
     if embed:
         schema['@metadata']={'embedding':{'query':'query ($id: ID) { Record(id: $id) { text } }','template':'{{text}}'}}
     return schema
@@ -291,6 +318,21 @@ class GraphStage:
             raise ValueError('graph membership does not match Git candidate')
         return {'git_commit':commit,'graph_commit':graph_commit,'database':self.database,
                 'count':len(docs),'status':snapshot['manifest']['status'],'published':False}
+
+    def normalized_keys(self,commit,spec):
+        from .typed_query import native_normalized_query
+        result=self.call('POST','/api/graphql/'+self.database+'/local/commit/'+commit,native_normalized_query(spec))
+        if result['headers'].get('terminusdb-data-version')!='commit:'+commit:
+            raise ValueError('normalized query served graph commit mismatch')
+        body=result.get('body')
+        if not isinstance(body,dict) or body.get('errors') or not isinstance(body.get('data'),dict) or not isinstance(body['data'].get('Record'),list):
+            raise ValueError('native normalized GraphQL query failed')
+        rows=body['data']['Record']
+        if any(not isinstance(row,dict) or not isinstance(row.get('key'),str) for row in rows):
+            raise ValueError('invalid normalized GraphQL keys')
+        keys={row['key'] for row in rows}
+        if len(keys)!=len(rows):raise ValueError('duplicate normalized GraphQL keys')
+        return {'Record/'+key for key in keys}
 
     def documents(self,commit):
         result=self.call('GET','/api/document/'+self.database+'/local/commit/'+commit+'?as_list=true')

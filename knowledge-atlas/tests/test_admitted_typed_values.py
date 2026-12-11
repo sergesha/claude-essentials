@@ -1,0 +1,105 @@
+"""Actual native proposal/align/helper calls; controlled independent type review."""
+import copy
+import os
+import pytest
+from knowledge_atlas.core.relations import resolve_relations, validate_bundle
+
+pytestmark=pytest.mark.skipif(not os.environ.get('POC9_EXTRACT_BIN'), reason='native Utopia binary required')
+
+
+def fixture(raw='$5 billion', quote='Revenue was $5 billion (USD).', domains=()):
+    extraction={'statements':[{'subject':'Northwind','object':None,'phrase':'annual revenue',
+        'value':raw,'quote':quote,'qualifiers':{},'when':None,'ended':None}]}
+    traces=[]
+    def model(request):
+        traces.append(copy.deepcopy(request))
+        if request['operation']=='phrase':
+            return {'b':[[0,'annual_revenue','forward']]} if 'annual_revenue' in request['messages'][1]['content'] else {'b':[]}
+        if request['operation']=='proposal':
+            return {'p':[{'kind':'property','key':'annual_revenue','label':'annual revenue',
+                'definition':'Total annual revenue in USD million','value':True,'datatype':'number',
+                'domains':list(domains),'ranges':[],'s':[0],'k':[],'q':[]}], 'existing':[]}
+        return {'decision':'accept','uncertain':False,'reason':'Independent review of amount meaning',
+            'why_existing_insufficient':'Typed revenue amount versus generic property','declared_unit':'USD million'}
+    return extraction,model,traces
+
+
+def test_native_admitted_type_yields_separate_evidence_bound_candidate_value():
+    extraction,model,traces=fixture()
+    original=copy.deepcopy(extraction)
+    bundle=resolve_relations(extraction,model=model)
+    assert extraction==original
+    row=bundle['relations'][0]; definition=bundle['catalog'][-1]
+    assert row['status']=='resolved' and row['value']=='$5 billion'
+    assert definition['typed']['datatype']=='number' and definition['typed']['declared_unit']=='USD million'
+    assert definition['label']=='annual revenue'
+    reviewed=next(r for r in traces if r['operation']=='review_extension')
+    assert reviewed['proposal']['typed']['datatype']=='number'
+    view=row['typed_view']; assert view['normalization']['state']=='qualified'
+    assert view['normalization']['value']['decimal']=='5000'
+    assert view['normalization']['raw']==row['value'] and view['normalization']['quote']==row['quote']
+    assert view['type_decision_id']==definition['decision_id'] and view['statement_index']==0
+    assert view['native_sha256'] and len(view['native_sha256'])==64
+    validate_bundle(bundle,extraction)
+    bad=copy.deepcopy(bundle);bad['relations'][0]['typed_view']['normalization']['value']['decimal']='6000'
+    with pytest.raises(ValueError,match='typed'):validate_bundle(bad,extraction)
+    bad=copy.deepcopy(bundle);bad['relations'][0]['value']='5001'
+    with pytest.raises(ValueError,match='typed projection raw'):validate_bundle(bad,extraction)
+    bad=copy.deepcopy(bundle);bad['catalog'][-1]['typed']['declared_unit']='EUR million'
+    with pytest.raises(ValueError,match='admitted'):validate_bundle(bad,extraction)
+
+
+def test_invalid_normalization_retains_original_reviewable_raw_binding():
+    extraction,model,_=fixture('€30 million','Revenue was €30 million.')
+    row=resolve_relations(extraction,model=model)['relations'][0]
+    assert row['status']=='resolved' and row['value']=='€30 million'
+    assert row['typed_view']['normalization']['state']=='unnormalized'
+    assert row['typed_view']['normalization']['reason']=='native_rejected'
+
+
+def retained_fixture(tmp_path):
+    """Fresh canonical Git candidate from actual native extraction and retained source."""
+    import hashlib
+    from knowledge_atlas.core.extract_stage import extract_wiki
+    from knowledge_atlas.core.git_store import GitStore
+    quote='Revenue was $5 billion (USD).'
+    wiki={'sources':[{'filename':'revenue.txt','source_id':'revenue-source','id':'source',
+                     'content':quote,'sha256':hashlib.sha256(quote.encode()).hexdigest(),
+                     'recorded_at':'2026-12-11T00:00:00Z'}],
+          'pages':[{'filename':'revenue.md','path':'/wiki/','id':'page','content':quote}],
+          'references':[{'source_id':'page','target_id':'source'}]}
+    extraction=extract_wiki({'/wiki/revenue.md':quote},model=lambda request:{
+        'e':[['Northwind','company',1]],'s':[[quote,'Northwind','annual revenue',None,'$5 billion',{},None,None]],'n':[],'t':[]})
+    _,model,_=fixture()
+    bundle=resolve_relations(extraction,model=model)
+    store=GitStore(tmp_path/'atlas')
+    candidate=store.snapshot(wiki,extraction,{'controlled':True},recorded_at='2026-12-11T00:00:00Z',relation_bundle=bundle)['commit']
+    return store,candidate
+
+
+def test_retained_view_and_reviewed_graph_projection(tmp_path):
+    import json
+    from knowledge_atlas.core.graph_stage import records_for,record_schema
+    from knowledge_atlas.core.publication import Publications
+    from knowledge_atlas.runtime import _assets
+    from acceptance_fixture import review_acceptance
+    store,candidate=retained_fixture(tmp_path)
+    raw_candidate=store.read(candidate)
+    assert raw_candidate['relations']['relations'][0]['typed_view']['normalization']['value']['decimal']=='5000'
+    candidate_rows=records_for(raw_candidate,candidate)
+    assert not any('normalized_number' in d for d in candidate_rows)
+    content=review_acceptance(Publications(store),candidate,{'decision':'accept','kind':'synthetic','actor':'Fixture',
+        'reason':'Controlled candidate review for typed projection','accepted_at':'2026-12-11T00:01:00Z','base_publication':None},
+        json.loads((_assets()/'embedding-profile.json').read_text()))
+    snap=store.read(content)
+    rows=records_for(snap,content)
+    value=next(d for d in rows if d['kind']=='attribute')
+    assert value['status']=='accepted' and value['normalized_number']=='5000'
+    assert value['normalized_unit']=='USD' and value['normalized_scale']=='6'
+    assert value['normalized_type_scope'].startswith(snap['manifest']['package_id']+':annual_revenue:')
+    payload=json.loads(value['payload'])
+    assert payload['value']=='$5 billion' and payload['quote']=='Revenue was $5 billion (USD).'
+    statement=next(d for d in rows if d['kind']=='statement')
+    assert statement['@id'] in value['links']
+    assert next(d for d in rows if d['kind']=='wiki')['@id'] in statement['links']
+    assert record_schema(embed=False)['normalized_number']['@class']=='xsd:decimal'

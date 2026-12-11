@@ -1,5 +1,6 @@
 """Materialize accepted Git content in one native database, retaining old commits."""
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
@@ -21,13 +22,24 @@ def canonical_record(record):
     for field in ('subject', 'object'):
         if field in result:
             result[field] = result[field].split('/data/')[-1]
-    for field in ('recorded_at', 'accepted_at'):
+    for field in ('recorded_at', 'accepted_at', 'normalized_instant'):
         if field in result:
             instant = datetime.fromisoformat(result[field].replace('Z', '+00:00'))
             # TerminusDB serializes offset-aware xsd:dateTime values in UTC.
             if instant.tzinfo is not None:
                 instant = instant.astimezone(timezone.utc)
             result[field] = instant.isoformat()
+    if 'normalized_number' in result:
+        # TerminusDB may serialize xsd:decimal as a JSON number. Compare its
+        # canonical decimal representation to the exact retained lexeme.
+        try:
+            number=Decimal(str(result['normalized_number']))
+            if not number.is_finite():raise ValueError('nonfinite normalized graph scalar')
+            value=format(number,'f')
+            if '.' in value:value=value.rstrip('0').rstrip('.')
+            result['normalized_number']='0' if value in ('-0','+0') else value
+        except (InvalidOperation,TypeError) as error:
+            raise ValueError('invalid normalized graph scalar') from error
     return result
 
 

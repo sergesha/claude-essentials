@@ -9,6 +9,10 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 import math
 import re
+import hashlib
+import json
+import os
+from pathlib import Path
 
 from .extract_stage import native
 
@@ -153,7 +157,7 @@ def _guard_date(raw, value, temporal):
     return {'calendar_or_datetime':canonical,'precision':precision,'approximate':False},None
 
 
-def qualify_value(raw, quote, datatype, declared_unit=None):
+def qualify_value(raw, quote, datatype, declared_unit=None, *, call_native=None):
     """Return raw-linked provisional qualification or a reason, never acceptance.
 
     The caller retains the statement occurrence, admitted definition and decision
@@ -181,7 +185,7 @@ def qualify_value(raw, quote, datatype, declared_unit=None):
     if datatype=='number' and re.fullmatch(r'[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?',text) and re.match(r'\s*[%$€£]|[ \t]+[^\W\d_]',occurrence[1]):
         return reject('unrepresented_unit_context')
     try:
-        output=native('normalize',{'raw':raw,'datatype':datatype,'declared_unit':declared_unit})
+        output=(call_native or native)('normalize',{'raw':raw,'datatype':datatype,'declared_unit':declared_unit})
     except (RuntimeError,ValueError,OSError,TypeError):return reject('native_failure')
     if not isinstance(output,dict):return reject('invalid_native_result')
     result['native']=output
@@ -194,3 +198,90 @@ def qualify_value(raw, quote, datatype, declared_unit=None):
     else:value,reason=None,'precision_loss'
     if reason:return reject(reason)
     return {**result,'state':'qualified','value':value}
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+
+def native_typed_shape(proposal):
+    """Retain the actual upstream property metadata, never invent a type/unit."""
+    datatype=proposal.get('datatype')
+    if not proposal.get('value') or datatype is None:return None
+    if datatype not in ('number','date','text','bool'):raise ValueError('invalid native typed property datatype')
+    domains=proposal.get('domains',[]);ranges=proposal.get('ranges',[])
+    if any(not isinstance(v,list) or not all(isinstance(k,str) and k for k in v) for v in (domains,ranges)):
+        raise ValueError('invalid native typed property domain/range')
+    return {'datatype':datatype,'declared_unit':None,'domains':list(domains),'ranges':list(ranges)}
+
+
+def reviewed_typed_shape(definition, review):
+    """A separate reviewer may select an explicit unit from the actual native definition.
+
+    Utopia's proposal protocol has no unit field; preserve that limitation. A
+    distinct typed unit is admitted only when the review names the exact unit
+    already present in the proposed definition, not a guessed conversion.
+    """
+    shape=native_typed_shape(definition.get('native_proposal',{}))
+    if shape is None:return None
+    unit=review.get('declared_unit')
+    if unit is not None:
+        if (shape['datatype']!='number' or not isinstance(unit,str) or not unit.strip()
+                or _declared(unit)[1] is None or not re.search(r'(?<![\w])'+re.escape(unit)+r'(?![\w])',definition['definition'],re.I)):
+            raise ValueError('reviewed declared_unit is not explicit in native typed definition')
+        shape['declared_unit']=unit
+    return shape
+
+
+def _view_basis(statement, row, definition):
+    shape=definition.get('typed')
+    if (not shape or definition.get('kind')!='attribute' or not definition.get('decision_id')
+            or definition.get('origin') not in ('automatic','human')
+            or row.get('status')!='resolved' or row.get('type_id')!=definition['id']
+            or row.get('native_binding',{}).get('direction')!='forward'
+            or statement.get('object') is not None):
+        raise ValueError('typed projection requires a resolved admitted native attribute')
+    for name in ('subject','object','value','quote','qualifiers','when','ended'):
+        if _digest(row.get(name))!=_digest(statement.get(name)):
+            raise ValueError('typed projection raw statement differs from binding')
+    return {'contract_version':1,'statement_index':row['index'],
+            'statement_digest':_digest(statement),'type_id':definition['id'],
+            'type_decision_id':definition['decision_id'],'definition_digest':_digest(definition),
+            'binding_digest':_digest(row['native_binding'])}
+
+
+def _normalize_binding(statement,shape, *, call_native=None):
+    args=(statement.get('value'),statement.get('quote'),shape['datatype'],shape['declared_unit'])
+    # Class admission/alignment is a separate native seam; do not treat a
+    # proposed class ID or raw lexical kind as proven class compatibility.
+    if shape['domains'] or shape['ranges']:
+        return {'contract_version':1,'state':'unnormalized','datatype':shape['datatype'],
+                'raw':args[0],'quote':args[1],'declared_unit':args[3],
+                'reason':'unproven_domain_or_range'}
+    return qualify_value(*args,call_native=call_native)
+
+
+def typed_binding_view(statement,row,definition):
+    from .extract_stage import ROOT
+    binary=Path(os.environ.get('POC9_EXTRACT_BIN',str(ROOT/'extract/target/debug/poc9-extract')))
+    basis=_view_basis(statement,row,definition)
+    identity=hashlib.sha256(binary.read_bytes()).hexdigest()
+    return {**basis,'native_sha256':identity,
+            'normalization':_normalize_binding(statement,definition['typed'])}
+
+
+def validate_typed_binding(view,statement,row,definition):
+    if not isinstance(view,dict):raise ValueError('typed view object required')
+    basis=_view_basis(statement,row,definition)
+    if any(view.get(k)!=v for k,v in basis.items()) or not re.fullmatch(r'[0-9a-f]{64}',view.get('native_sha256') or ''):
+        raise ValueError('typed view evidence/admission identity mismatch')
+    saved=view.get('normalization')
+    if not isinstance(saved,dict):raise ValueError('typed normalization object required')
+    def retained_native(mode,payload):
+        # Verify the exact retained provisional result, not a newer normalizer.
+        if saved.get('reason')=='native_failure':raise RuntimeError('retained native failure')
+        return saved.get('native')
+    checked=_normalize_binding(statement,definition['typed'],call_native=retained_native)
+    if _digest(saved)!=_digest(checked):raise ValueError('typed normalization differs from retained raw/native evidence')
+    if set(view)!=set(basis)|{'native_sha256','normalization'}:raise ValueError('unexpected typed view fields')
+    return view
