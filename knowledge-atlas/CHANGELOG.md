@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.7.0...knowledge-atlas-v0.8.0) (2026-12-11)
+
+
+### Features
+
+* **knowledge-atlas:** qualify Utopia typed value integration ([#191](https://github.com/sergesha/claude-essentials/issues/191)) ([faf6c41](https://github.com/sergesha/claude-essentials/commit/faf6c41636c318023f49f2b8f934b29072c9c87e))
+
 ## [0.7.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.6.0...knowledge-atlas-v0.7.0) (2026-12-11)
 
 
