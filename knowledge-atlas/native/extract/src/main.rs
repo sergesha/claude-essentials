@@ -48,8 +48,8 @@ fn normalize(input: &serde_json::Value) -> Result<serde_json::Value, String> {
 fn ontology_language(input: &serde_json::Value) -> Result<&str, String> {
     match input.get("ontology_language") {
         None => Ok("en"), // Explicit product initialization default, never fallback for unsupported input.
-        Some(serde_json::Value::String(s)) if matches!(s.as_str(), "en" | "zh") => Ok(s),
-        _ => Err("unsupported ontology_language: expected en or zh".into()),
+        Some(serde_json::Value::String(s)) if s == "en" => Ok(s),
+        _ => Err("unsupported ontology_language: expected en".into()),
     }
 }
 
@@ -135,11 +135,9 @@ mod tests {
         let mut input=serde_json::json!({"items":[{"id":0,"phrase":"数量","examples":["设备 重量"],"quotes":["Вес 5 кг; weight 5 kg; 重量5公斤"]}],"catalog":[]});
         let english=native("proposal_prepare", &input).unwrap();
         assert!(english[0]["content"].as_str().unwrap().contains("definition in English"));
+        assert!(english[1]["content"].as_str().unwrap().contains("Вес 5 кг; weight 5 kg; 重量5公斤"));
         input["ontology_language"]=serde_json::json!("zh");
-        let chinese=native("proposal_prepare", &input).unwrap();
-        assert!(chinese[0]["content"].as_str().unwrap().contains("definition in Chinese"));
-        assert_eq!(english[1],chinese[1]);
-        assert!(chinese[1]["content"].as_str().unwrap().contains("Вес 5 кг; weight 5 kg; 重量5公斤"));
+        assert!(native("proposal_prepare", &input).is_err());
         input["ontology_language"]=serde_json::json!("ru");
         assert!(native("proposal_prepare", &input).is_err());
         input["ontology_language"]=serde_json::json!(17);

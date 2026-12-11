@@ -50,7 +50,7 @@ Supply external filesystem paths for explicit data management through
 
 ### Ontology language at creation
 
-`atlas.create` accepts `payload: {"path": "/path/to/new-atlas", "ontology_language": "zh"}`. English (`en`) is the default; the native prompt languages implemented here are `en` and `zh` (actual-model language quality is evaluated separately). The selection is part of the atlas package and its native relation request identity, not a choice of input language. Unsupported choices are rejected rather than silently falling back. For typed Python use `AtlasCreate(path=..., ontology_language="zh")`.
+`atlas.create` accepts `payload: {"path": "/path/to/new-atlas", "ontology_language": "en"}`. English (`en`) is the default and the only ontology language exposed in this increment. The setting is independent of input source language; original multilingual text and quotations remain unchanged. Unsupported choices fail explicitly rather than silently falling back. Other ontology languages require an explicit product request and demonstrated native behavior. For typed Python use `AtlasCreate(path=...)`.
 
 ## Configure a child layout
 

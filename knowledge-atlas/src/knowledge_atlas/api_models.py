@@ -15,7 +15,7 @@ class Location(Payload):
 
 
 class AtlasCreate(Location):
-    ontology_language: Literal["en", "zh"] = "en"
+    ontology_language: Literal["en"] = "en"
 
 
 class Source(Payload):

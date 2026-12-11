@@ -24,16 +24,17 @@ def _create(service,path,language=None):
 def test_per_atlas_language_persisted_and_selected(tmp_path):
     service=ServiceContext(tmp_path/'service')
     en=_create(service,tmp_path/'english')
-    zh=_create(service,tmp_path/'chinese','zh')
-    assert en['ontology_language']=='en' and zh['ontology_language']=='zh'
+    explicit=_create(service,tmp_path/'explicit','en')
+    assert en['ontology_language']=='en' and explicit['ontology_language']=='en'
     restarted=ServiceContext(service.service_root)
-    for result,language in [(en,'en'),(zh,'zh')]:
+    for result,language in [(en,'en'),(explicit,'en')]:
         binding=resolve_project(restarted,result['atlas_id'])
         assert project_configuration(restarted,binding)['ontology_language']==language
         package=json.loads(git(binding.path/'atlas','show','HEAD:package.json'))
         assert package['ontology_language']==language
-    with pytest.raises(AtlasError,match='ontology_language'):
-        parse_request('atlas.create',{'request_id':str(uuid.uuid4()),'payload':{'path':str(tmp_path/'bad'),'ontology_language':'ru'}})
+    for language in ('zh','ru'):
+        with pytest.raises(AtlasError,match='ontology_language'):
+            parse_request('atlas.create',{'request_id':str(uuid.uuid4()),'payload':{'path':str(tmp_path/'bad'),'ontology_language':language}})
     assert not (tmp_path/'bad').exists()
 
 
@@ -50,15 +51,14 @@ def test_actual_native_proposal_language_and_raw_quote_preservation():
         assert bundle['ontology_language']==language
         assert bundle['relations'][0]['quote']==quote
         return next(c for c in calls if c['operation']=='proposal')
-    en,zh=run('en'),run('zh')
+    en=run('en')
     assert 'definition in English' in en['messages'][0]['content']
-    assert 'definition in Chinese' in zh['messages'][0]['content']
-    assert en['messages'][1]==zh['messages'][1]
-    assert quote in zh['messages'][1]['content']
+    assert quote in en['messages'][1]['content']
     from knowledge_atlas.core.openwiki_extraction import resolve_native_relations
-    assert 'definition in Chinese' in run('zh',resolve_native_relations)['messages'][0]['content']
-    with pytest.raises(ValueError,match='ontology_language'):
-        resolve_relations(extraction,model=lambda req: {'b':[]},ontology_language='ru')
+    assert 'definition in English' in run('en',resolve_native_relations)['messages'][0]['content']
+    for language in ('zh','ru'):
+        with pytest.raises(ValueError,match='ontology_language'):
+            resolve_relations(extraction,model=lambda req: {'b':[]},ontology_language=language)
 
 
 def test_retained_language_is_bound_to_selected_package(tmp_path):
@@ -66,18 +66,18 @@ def test_retained_language_is_bound_to_selected_package(tmp_path):
     from knowledge_atlas.core.git_store import GitStore
     from knowledge_atlas.core.publication import commit_files
     service=ServiceContext(tmp_path/'service')
-    result=_create(service,tmp_path/'chinese','zh')
-    store=GitStore(tmp_path/'chinese')
+    result=_create(service,tmp_path/'english','en')
+    store=GitStore(tmp_path/'english')
     fixture=Path(__file__).parent/'fixtures/evidence'
     wiki=json.loads((fixture/'wiki-current.json').read_text())
     first=store.snapshot(wiki,{'statements':[]},{},recorded_at='2026-12-11T00:00:00Z')['commit']
     snapshot=store.read(first)
-    assert snapshot['relations']['ontology_language']=='zh'
-    mismatched={**snapshot['relations'],'ontology_language':'en'}
+    assert snapshot['relations']['ontology_language']=='en'
+    mismatched={**snapshot['relations'],'ontology_language':'zh'}
     tampered=commit_files(store.root,first,{'relations.json':mismatched},[first],'wrong language evidence')
-    with pytest.raises(ValueError,match='ontology_language differs'):
+    with pytest.raises(ValueError,match='ontology_language'):
         store.read(tampered)
-    assert store.read(first)['relations']['ontology_language']=='zh'
+    assert store.read(first)['relations']['ontology_language']=='en'
 
 
 @pytest.mark.skipif(not __import__('os').environ.get('POC9_EXTRACT_BIN'),reason='explicit native Utopia binary required')
@@ -91,8 +91,7 @@ def test_native_phrase_cache_uses_language_identity():
     assert len(calls)==1
     same=resolve_relations(extraction,model=model,previous=base,model_profile=profile,ontology_language='en')
     assert len(calls)==1 and same['model_calls'][0]['reused']
-    changed=resolve_relations(extraction,model=model,previous=base,model_profile=profile,ontology_language='zh')
-    assert len(calls)==2 and not changed['model_calls'][0].get('reused')
-    assert base['ontology_language']=='en' and changed['ontology_language']=='zh'
-    assert base['relations'][0]['quote']==changed['relations'][0]['quote']
-    assert base['relations'][0]['type_id']==changed['relations'][0]['type_id']=='supports'
+    with pytest.raises(ValueError,match='ontology_language'):
+        resolve_relations(extraction,model=model,previous=base,model_profile=profile,ontology_language='zh')
+    assert len(calls)==1 and base['ontology_language']=='en'
+    assert base['relations'][0]['quote']==same['relations'][0]['quote']
