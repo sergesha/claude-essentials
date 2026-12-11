@@ -217,6 +217,8 @@ def validate_bundle(bundle, extraction):
                 if row.get('typed_view',{}).get('normalization',{}).get('state')!='qualified':raise ValueError('resolved typed refinement requires qualified typed view')
             elif ref.get('status') not in ('proposed','needs_human','unresolved','rejected','unqualified','admitted_pending_alignment','reused_raw') or not _raw_refinement_candidate(row):
                 raise ValueError('unqualified typed refinement must retain original generic binding')
+            elif (row.get('native_binding')!=original or row.get('details',{}).get('native_binding')!=original or row.get('polarity')!='positive' or any(digest(row.get(k))!=digest(v) for k,v in extraction['statements'][row['index']].items())):
+                raise ValueError('typed refinement must preserve original raw statement and binding')
             attempt=ref.get('attempt')
             if attempt is not None:
                 if not isinstance(attempt,dict) or attempt.get('type_id') not in by_id:raise ValueError('invalid typed refinement attempt')
@@ -286,7 +288,7 @@ def resolve_relations(extraction, model=None, previous=None, *, model_profile=No
     for existing in proposals.get('existing',[]):
         key=existing['key']
         selected=[t for t in catalog if t['id']==key]
-        indexes=set(existing['signatures']) & (unresolved|(refinement if selected and selected[0].get('typed') else set()))
+        indexes={i for i in existing['signatures'] if i in requested and (result['relations'][i]['status']=='unresolved' or selected and selected[0].get('typed') and _raw_refinement_candidate(result['relations'][i]) and not result['relations'][i].get('typed_refinement'))}
         if selected and indexes:align(phrase_items(extraction,indexes),selected)
     for proposal in proposals.get('proposals',[]):
         if proposal['kind']!='property':continue
@@ -302,7 +304,7 @@ def resolve_relations(extraction, model=None, previous=None, *, model_profile=No
             continue
         if typed is not None:definition['typed']=typed
         if not _definition(definition):continue
-        indices=sorted({i for i in proposal['signatures'] if i in requested and (result['relations'][i]['status']=='unresolved' or definition.get('typed') and _raw_refinement_candidate(result['relations'][i]) and result['relations'][i].get('typed_refinement',{}).get('status') not in ('needs_human','proposed','admitted_pending_alignment'))})
+        indices=sorted({i for i in proposal['signatures'] if i in requested and (result['relations'][i]['status']=='unresolved' or definition.get('typed') and _raw_refinement_candidate(result['relations'][i]) and not result['relations'][i].get('typed_refinement'))})
         if not indices:continue
         request={'operation':'review_extension','instruction':REVIEW_INSTRUCTION,'catalog':copy.deepcopy(catalog),
             'proposal':definition,'statements':[{'index':i,'statement':copy.deepcopy(extraction['statements'][i])} for i in indices]}

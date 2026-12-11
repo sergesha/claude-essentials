@@ -8,6 +8,7 @@ pytestmark=pytest.mark.skipif(not os.environ.get('POC9_EXTRACT_BIN'),reason='exp
 
 @pytest.mark.parametrize('raw,quote,unit,want,reason',[
     ('$5 billion','Revenue was $5 billion (USD).','USD million','5000',None),
+    ('$5 billion (USD)','Revenue was $5 billion (USD).','billions of US dollars','5',None),
     ('$5 billion','Revenue was $5 billion.','USD million',None,'ambiguous_currency'),
     ('€30 million','Revenue was €30 million.','USD million',None,'native_rejected'),
     ('5 kg','Length reported as 5 kg.','meter',None,'incompatible_unit'),

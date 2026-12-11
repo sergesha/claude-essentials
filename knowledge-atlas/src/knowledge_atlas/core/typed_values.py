@@ -67,6 +67,9 @@ def _literal_occurrence(raw, quote):
 def _declared(unit):
     if unit is None:return None,0
     if not isinstance(unit,str) or not unit.strip():return None,None
+    phrase=re.fullmatch(r'(thousand|million|billion|trillion)s? of (.+)',unit.lower().strip())
+    if phrase:
+        base=_UNITS.get(phrase[2]);return (base,_MAGNITUDES[phrase[1]]) if base is not None else (None,None)
     tokens=unit.lower().split()
     scale=0
     if tokens[0] in _MAGNITUDES:scale=_MAGNITUDES[tokens.pop(0)]
@@ -192,7 +195,13 @@ def qualify_value(raw, quote, datatype, declared_unit=None, *, call_native=None)
     if datatype=='number' and re.fullmatch(r'[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?',text) and re.match(r'\s*[%$€£]|[ \t]+[^\W\d_]',occurrence[1]):
         return reject('unrepresented_unit_context')
     try:
-        output=(call_native or native)('normalize',{'raw':raw,'datatype':datatype,'declared_unit':declared_unit})
+        helper_unit=declared_unit
+        if datatype=='number' and isinstance(declared_unit,str) and re.fullmatch(r'(thousand|million|billion|trillion)s? of .+',declared_unit,re.I):
+            unit,scale=_declared(declared_unit)
+            if unit is not None and scale is not None:
+                helper_unit=unit+' '+next(k for k,v in _MAGNITUDES.items() if v==scale)
+                result['native_declared_unit']=helper_unit
+        output=(call_native or native)('normalize',{'raw':raw,'datatype':datatype,'declared_unit':helper_unit})
     except (RuntimeError,ValueError,OSError,TypeError):return reject('native_failure')
     if not isinstance(output,dict):return reject('invalid_native_result')
     result['native']=output

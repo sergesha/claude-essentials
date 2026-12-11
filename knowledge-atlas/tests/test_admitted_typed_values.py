@@ -219,3 +219,20 @@ def test_typed_refinement_reuse_of_untyped_specific_type_preserves_generic_raw(h
     row=bundle['relations'][0]
     assert row['status']=='resolved' and row['type_id']=='has_property' and 'typed_view' not in row
     assert row['typed_refinement']['status']=='reused_raw'
+
+
+def test_two_native_existing_alternatives_preserve_first_qualified_binding():
+    extraction,model,_=fixture()
+    first=resolve_relations(extraction,model=model)
+    from knowledge_atlas.core.relations import digest
+    second=copy.deepcopy(first['catalog'][-1]);second['id']='quarterly_revenue';second['decision_id']='second';second['native_proposal']['key']='quarterly_revenue'
+    proposal={k:v for k,v in second.items() if k not in ('origin','decision_id')}
+    previous=copy.deepcopy(first);previous['catalog'].append(second);previous['decisions'].append({'id':'second','proposal':proposal,
+        'review':{'decision':'accept','uncertain':False,'reason':'Independent test definition','why_existing_insufficient':'Different type','declared_unit':'USD million'}})
+    calls=[]
+    def answer(req):
+        if req['operation']=='proposal':return {'p':[],'existing':[{'key':'annual_revenue','dir':'forward','s':[0],'k':[]},{'key':'quarterly_revenue','dir':'forward','s':[0],'k':[]}]}
+        calls.append(req);return {'b':[[0,'has_property' if len(calls)==1 else 'annual_revenue' if len(calls)==2 else 'quarterly_revenue','forward']]}
+    bundle=resolve_relations(extraction,model=answer,previous=previous);row=bundle['relations'][0]
+    assert row['type_id']=='annual_revenue' and len(calls)==2
+    assert row['typed_refinement']['decision_id']==first['catalog'][-1]['decision_id']
