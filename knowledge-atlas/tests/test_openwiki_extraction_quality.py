@@ -317,6 +317,9 @@ def test_c3_recorded_six_depot_omission_recovers_native_numeric_literal_rows():
     # Actual native phrase alignment must be able to bind the repaired value
     # wire shape as the existing literal attribute type; no custom remapping.
     def align(request):
+        # Optional native typed enrichment may follow a valid literal binding.
+        # In this replay no more specific type is proposed; raw rows must remain.
+        if request['operation']=='proposal':return {'p':[],'existing':[]}
         assert request['operation']=='phrase',request['operation']
         return {'b':[[i,'has_property','forward'] for i in range(6)]+[[6,'uses','forward']]}
     relations=resolve_relations(result,align)

@@ -84,7 +84,10 @@ def _decimal_text(value):
 
 
 def _guard_number(raw, occurrence, declared_unit, provisional):
-    m=_NUMBER.fullmatch(raw)
+    # Explicit parenthesized currency is part of the raw literal, not prose.
+    annotation=re.search(r'\s*\((USD|EUR|GBP|CNY|JPY|CAD|AUD|NZD|CHF|HKD|SGD)\)$',raw,re.I)
+    annotated=annotation[1].upper() if annotation else None
+    m=_NUMBER.fullmatch(raw[:annotation.start()] if annotation else raw)
     if not m:return None,'unsupported_literal'
     source_number=m['number'].replace(',','')
     if len(source_number)>128:return None,'unsupported_precision'
@@ -93,6 +96,9 @@ def _guard_number(raw, occurrence, declared_unit, provisional):
     suffix=m['unit']
     unit=_UNITS.get(suffix.lower()) if suffix else None
     if suffix and unit is None:return None,'unknown_unit'
+    if annotated:
+        if unit is not None and unit!=annotated:return None,'incompatible_unit'
+        unit=annotated
     if m['symbol']:
         symbol_unit=_SYMBOLS[m['symbol']]
         if unit is not None and unit!=symbol_unit:return None,'incompatible_unit'

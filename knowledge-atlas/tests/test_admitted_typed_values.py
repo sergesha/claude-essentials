@@ -119,3 +119,43 @@ def test_typed_view_requires_exact_native_occurrence_artifact_and_raw_context():
     row=resolve_relations(extraction,model=model)['relations'][0]
     assert row['typed_view']['normalization']['reason']=='unrepresented_statement_uncertainty'
     assert row['status']=='resolved'
+
+
+def test_generic_attribute_is_enriched_only_through_native_review_and_alignment():
+    extraction,proposal_model,_=fixture('$5 billion (USD)','Revenue was $5 billion (USD).')
+    def model(request):
+        if request['operation']=='phrase' and 'annual_revenue' not in request['messages'][1]['content']:
+            return {'b':[[0,'has_property','forward']]}
+        if request['operation']=='proposal':
+            assert 'generic has_property' in request['messages'][0]['content']
+        return proposal_model(request)
+    result=resolve_relations(extraction,model=model)
+    row=result['relations'][0]
+    assert row['status']=='resolved' and row['type_id']=='annual_revenue'
+    assert row['typed_view']['normalization']['value']['decimal']=='5000'
+    assert row['typed_refinement']['original_native_binding']['key']=='has_property'
+
+
+def test_generic_attribute_survives_failed_or_human_typed_refinement():
+    from knowledge_atlas.core.relations import human_decision
+    extraction,proposal_model,_=fixture()
+    def model(request):
+        if request['operation']=='phrase':return {'b':[[0,'has_property','forward']]}
+        if request['operation']=='review_extension':return {'decision':'human','uncertain':True,'reason':'Unit needs review','question':'Confirm unit'}
+        return proposal_model(request)
+    bundle=resolve_relations(extraction,model=model);row=bundle['relations'][0]
+    assert row['status']=='resolved' and row['type_id']=='has_property' and 'typed_view' not in row
+    assert row['typed_refinement']['status']=='needs_human'
+    rejected=human_decision(bundle,extraction,row['typed_refinement']['decision_id'],action='reject',actor='Fixture',reason='Keep raw')
+    assert rejected['relations'][0]['status']=='resolved' and rejected['relations'][0]['type_id']=='has_property'
+    assert rejected['relations'][0]['typed_refinement']['status']=='rejected'
+
+
+def test_optional_typed_refinement_transport_error_leaves_raw_valid():
+    extraction,_,_=fixture()
+    def model(req):
+        if req['operation']=='phrase':return {'b':[[0,'has_property','forward']]}
+        raise RuntimeError('optional proposal unavailable')
+    result=resolve_relations(extraction,model=model)
+    assert result['relations'][0]['status']=='resolved' and result['relations'][0]['type_id']=='has_property'
+    assert result['model_calls'][-1]['optional_refinement'] and result['model_calls'][-1]['error']

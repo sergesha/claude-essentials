@@ -118,7 +118,7 @@ async def ingest(store, evidence, sources, *, recorded_at, model, agent=None,
             relations=resolve_relations(extraction,tracked,previous=previous.get('relations') if previous else None,
                                         model_profile=relation_model_profile,ontology_language=ontology_language)
         save('relations',relations);execution['stages']['relations_seconds']=time.monotonic()-begin
-        errors=[c['error'] for c in relations['model_calls'] if c.get('error')]
+        errors=[c['error'] for c in relations['model_calls'] if c.get('error') and not c.get('optional_refinement')]
         if errors:raise RuntimeError('native relation transport failed: '+'; '.join(errors))
         begin=time.monotonic()
         if previous_commit:
