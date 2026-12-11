@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.6.0...knowledge-atlas-v0.7.0) (2026-12-11)
+
+
+### Features
+
+* **knowledge-atlas:** replace LLM Wiki with OpenWiki and source capture ([#189](https://github.com/sergesha/claude-essentials/issues/189)) ([0fd515a](https://github.com/sergesha/claude-essentials/commit/0fd515ad84f5f110a5c11b6e64104686fe562224))
+
 ## [0.6.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.5.1...knowledge-atlas-v0.6.0) (2026-12-02)
 
 

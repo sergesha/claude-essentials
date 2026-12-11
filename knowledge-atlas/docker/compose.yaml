@@ -1,6 +1,6 @@
 services:
   atlas:
-    image: ghcr.io/sergesha/knowledge-atlas:0.6.0${ATLAS_IMAGE_DIGEST:+@${ATLAS_IMAGE_DIGEST}} # x-release-please-version
+    image: ghcr.io/sergesha/knowledge-atlas:0.7.0${ATLAS_IMAGE_DIGEST:+@${ATLAS_IMAGE_DIGEST}} # x-release-please-version
     init: true
     environment:
       KNOWLEDGE_ATLAS_CONFIG: /data/service-config.json
