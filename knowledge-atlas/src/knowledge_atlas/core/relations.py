@@ -94,7 +94,7 @@ def _mapping(value, kind):
             and bool(value['object'].strip()) and value.get('value') is None)
 
 
-def _apply_native_binding(row, statement, choice, definition, reason):
+def _apply_native_binding(row, statement, choice, definition, reason, native_sha256=None):
     """Transfer native roles and literal values without semantic remapping."""
     if _has_mood(statement):return
     subject=statement.get('subject');obj=statement.get('object');value=statement.get('value')
@@ -110,7 +110,7 @@ def _apply_native_binding(row, statement, choice, definition, reason):
         polarity='positive',reason=reason,details={'native_binding':choice},native_binding=choice)
     if definition.get('typed'):
         from .typed_values import typed_binding_view
-        row['typed_view']=typed_binding_view(statement,row,definition)
+        row['typed_view']=typed_binding_view(statement,row,definition,native_sha256)
 
 
 def validate_bundle(bundle, extraction):
@@ -155,7 +155,7 @@ def validate_bundle(bundle, extraction):
             raise ValueError('resolved relation needs a defined type and semantic roles')
         if row['status']=='resolved' and by_id[row['type_id']].get('typed'):
             from .typed_values import validate_typed_binding
-            validate_typed_binding(row.get('typed_view'),extraction['statements'][row['index']],row,by_id[row['type_id']])
+            validate_typed_binding(row.get('typed_view'),extraction['statements'][row['index']],row,by_id[row['type_id']],bundle.get('model_calls',[]))
         elif 'typed_view' in row:
             raise ValueError('typed view requires a resolved admitted attribute')
     return bundle
@@ -187,7 +187,7 @@ def resolve_relations(extraction, model=None, previous=None, *, model_profile=No
             if not choice.get('key'):continue
             i=choice['id'];statement=extraction['statements'][i];row=result['relations'][i]
             definition=next(t for t in candidates if t['id']==choice['key'])
-            _apply_native_binding(row,statement,choice,definition,'Native phrase_align binding')
+            _apply_native_binding(row,statement,choice,definition,'Native phrase_align binding',result['model_calls'][-1].get('native_sha256'))
         return parsed
     from .candidate_selection import select_candidates
     selected, selection = select_candidates(items, catalog, candidate_selector)
@@ -299,7 +299,7 @@ def human_decision(bundle, extraction, decision_id, *, action, actor, reason, ty
                 statement=extraction['statements'][choice['id']]
                 row=updated['relations'][choice['id']]
                 definition=next(t for t in updated['catalog'] if t['id']==type_id)
-                _apply_native_binding(row,statement,choice,definition,reason)
+                _apply_native_binding(row,statement,choice,definition,reason,updated['model_calls'][-1].get('native_sha256'))
     return validate_bundle(updated,extraction)
 
 
@@ -309,12 +309,22 @@ def propose_resolution(store, base, *, actor, recorded_at, base_publication=None
     from .publication import commit_files
     from .git_store import git, package_ontology_language
     from .ontology_language import validate_ontology_language
+    old=store.read(base)
+    previous=old.get('relations')
+    if human:
+        # Resolve the domain-specific pending decision before additional
+        # language checks. A completed question is never realigned or revised.
+        if previous is None:raise TypeDecisionUnavailable('no pending relation decisions')
+        decision_id=human.get('decision_id')
+        matches=[d for d in previous['decisions'] if d['id']==decision_id and d['extraction_digest']==digest(old['extraction'])]
+        if len(matches)!=1:raise TypeDecisionUnavailable('one current extension decision required')
+        rows=[previous['relations'][i] for i in matches[0]['indices']]
+        if not rows or any(row['status']!='needs_human' or row.get('decision_id')!=decision_id for row in rows):
+            raise TypeDecisionUnavailable('decision is not pending human response')
     selected_language=package_ontology_language(store.root,base)
     if ontology_language is not None and validate_ontology_language(ontology_language)!=selected_language:
         raise ValueError("ontology_language differs from selected atlas")
     ontology_language=selected_language
-    old=store.read(base)
-    previous=old.get('relations')
     if previous and previous.get('ontology_language','en')!=ontology_language:
         raise ValueError('retained ontology_language differs from selected atlas')
     if human:

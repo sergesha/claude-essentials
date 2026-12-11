@@ -22,6 +22,8 @@ def _literal(value,kind,precision):
                  'second':r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'}[precision]
         if not re.fullmatch(pattern+r'(?:Z|[+-]\d{2}:\d{2})',value) or value.endswith('-00:00'):
             raise ValueError('instant bound requires matching precision and explicit known timezone')
+        if value[-6:-5] in ('+','-') and (int(value[-5:-3])>23 or int(value[-2:])>59):
+            raise ValueError('invalid instant timezone offset')
         try:return datetime.fromisoformat(value.replace('Z','+00:00')).astimezone(timezone.utc).isoformat()
         except (ValueError,OverflowError) as error:raise ValueError('invalid instant bound') from error
     return value

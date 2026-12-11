@@ -144,6 +144,7 @@ def _guard_date(raw, value, temporal):
             return None,'unknown_timezone'
         elif (m:=re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}(?::(\d{2})(?::(\d{2}))?)?(Z|[+-]\d{2}:\d{2})',raw)):
             if raw.endswith('-00:00'):return None,'unknown_timezone'
+            if raw[-6:-5] in ('+','-') and (int(raw[-5:-3])>23 or int(raw[-2:])>59):return None,'invalid_timezone'
             dt=datetime.fromisoformat(raw.replace('Z','+00:00'))
             precision='second' if m[2] else 'minute' if m[1] else 'hour'
             utc=dt.astimezone(timezone.utc)
@@ -239,9 +240,13 @@ def _view_basis(statement, row, definition):
             or definition.get('origin') not in ('automatic','human')
             or row.get('status')!='resolved' or row.get('type_id')!=definition['id']
             or row.get('native_binding',{}).get('direction')!='forward'
+            or row.get('native_binding',{}).get('key')!=definition['id']
+            or row.get('native_binding',{}).get('id')!=row.get('index')
+            or row.get('details',{}).get('native_binding')!=row.get('native_binding')
+            or row.get('polarity')!='positive'
             or statement.get('object') is not None):
         raise ValueError('typed projection requires a resolved admitted native attribute')
-    for name in ('subject','object','value','quote','qualifiers','when','ended'):
+    for name in statement:
         if _digest(row.get(name))!=_digest(statement.get(name)):
             raise ValueError('typed projection raw statement differs from binding')
     return {'contract_version':1,'statement_index':row['index'],
@@ -258,23 +263,36 @@ def _normalize_binding(statement,shape, *, call_native=None):
         return {'contract_version':1,'state':'unnormalized','datatype':shape['datatype'],
                 'raw':args[0],'quote':args[1],'declared_unit':args[3],
                 'reason':'unproven_domain_or_range'}
-    return qualify_value(*args,call_native=call_native)
+    result=qualify_value(*args,call_native=call_native)
+    qualifiers=statement.get('qualifiers') or []
+    pairs=list(qualifiers.items()) if isinstance(qualifiers,dict) else qualifiers
+    keys={pair[0].lower() for pair in pairs if isinstance(pair,(list,tuple)) and pair and isinstance(pair[0],str)}
+    uncertain=keys & {'uncertainty','bound','range','precision','confidence'}
+    approx=keys & {'approximate','approximation','estimate','estimated'}
+    if result['state']=='qualified' and (uncertain or approx and not result['value'].get('approximate')):
+        return {**{k:v for k,v in result.items() if k!='value'},'state':'unnormalized','reason':'unrepresented_statement_uncertainty'}
+    return result
 
 
-def typed_binding_view(statement,row,definition):
+def typed_binding_view(statement,row,definition,native_sha256):
     from .extract_stage import ROOT
     binary=Path(os.environ.get('POC9_EXTRACT_BIN',str(ROOT/'extract/target/debug/poc9-extract')))
     basis=_view_basis(statement,row,definition)
     identity=hashlib.sha256(binary.read_bytes()).hexdigest()
-    return {**basis,'native_sha256':identity,
-            'normalization':_normalize_binding(statement,definition['typed'])}
+    if native_sha256!=identity:raise ValueError('typed helper does not match native binding artifact')
+    normalization=_normalize_binding(statement,definition['typed'])
+    if hashlib.sha256(binary.read_bytes()).hexdigest()!=identity:raise ValueError('native artifact changed during typed helper call')
+    return {**basis,'native_sha256':identity,'normalization':normalization,
+            'normalization_trace_digest':_digest({'identity':identity,'binding':basis,'result':normalization})}
 
 
-def validate_typed_binding(view,statement,row,definition):
+def validate_typed_binding(view,statement,row,definition,model_calls):
     if not isinstance(view,dict):raise ValueError('typed view object required')
     basis=_view_basis(statement,row,definition)
-    if any(view.get(k)!=v for k,v in basis.items()) or not re.fullmatch(r'[0-9a-f]{64}',view.get('native_sha256') or ''):
+    if any(view.get(k)!=v for k,v in basis.items()) or not isinstance(view.get('native_sha256'),str) or not re.fullmatch(r'[0-9a-f]{64}',view['native_sha256']):
         raise ValueError('typed view evidence/admission identity mismatch')
+    if not any(isinstance(t,dict) and t.get('native_sha256')==view['native_sha256'] and isinstance(t.get('request'),dict) and t['request'].get('operation')=='phrase' and isinstance(t.get('parsed'),dict) and row['native_binding'] in t['parsed'].get('choices',[]) for t in model_calls):
+        raise ValueError('typed view lacks its actual retained native binding trace')
     saved=view.get('normalization')
     if not isinstance(saved,dict):raise ValueError('typed normalization object required')
     def retained_native(mode,payload):
@@ -283,5 +301,6 @@ def validate_typed_binding(view,statement,row,definition):
         return saved.get('native')
     checked=_normalize_binding(statement,definition['typed'],call_native=retained_native)
     if _digest(saved)!=_digest(checked):raise ValueError('typed normalization differs from retained raw/native evidence')
-    if set(view)!=set(basis)|{'native_sha256','normalization'}:raise ValueError('unexpected typed view fields')
+    if view.get('normalization_trace_digest')!=_digest({'identity':view['native_sha256'],'binding':basis,'result':saved}):raise ValueError('typed normalization trace identity mismatch')
+    if set(view)!=set(basis)|{'native_sha256','normalization','normalization_trace_digest'}:raise ValueError('unexpected typed view fields')
     return view

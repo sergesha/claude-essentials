@@ -68,3 +68,16 @@ def test_typed_only_search_intersects_policy_and_native_result_before_returning(
     assert result['status']=='no_matches' and not result['hits']
     reader.graph.normalized_keys=lambda *a:{'Record/a'} # incomplete native result is not a fallback
     assert reader.search(normalized_filter=SPEC)['status']=='technical_error'
+
+
+def test_invalid_zone_offset_is_not_normalized_into_different_bound():
+    with pytest.raises(ValueError,match='timezone offset'):
+        validate_normalized_filter({'type_scope':SCOPE,'kind':'instant','precision':'second','eq':'2025-09-30T14:32:21+01:99'})
+
+
+def test_native_graph_json_preserves_exact_decimal_readback():
+    from knowledge_atlas.core.graph_stage import decode_graph_json
+    from knowledge_atlas.core.native_projection import canonical_record
+    body=decode_graph_json('[{"@id":"Record/a","links":[],"normalized_number":0.10000000000000001,"other_float":0.1}]')
+    assert body[0]['normalized_number']=='0.10000000000000001' and body[0]['other_float']==0.1
+    assert canonical_record(body[0])['normalized_number']!='0.1'

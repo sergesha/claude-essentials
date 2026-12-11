@@ -103,3 +103,19 @@ def test_retained_view_and_reviewed_graph_projection(tmp_path):
     assert statement['@id'] in value['links']
     assert next(d for d in rows if d['kind']=='wiki')['@id'] in statement['links']
     assert record_schema(embed=False)['normalized_number']['@class']=='xsd:decimal'
+
+
+def test_typed_view_requires_exact_native_occurrence_artifact_and_raw_context():
+    extraction,model,_=fixture()
+    bundle=resolve_relations(extraction,model=model)
+    for update in ({'native_binding':{'id':9,'key':'annual_revenue','direction':'forward','marks':None}},
+                   {'native_binding':{'id':0,'key':'different','direction':'forward','marks':None}},
+                   {'polarity':'negative'},{'phrase':'changed'},{'quote':'changed'}):
+        bad=copy.deepcopy(bundle);bad['relations'][0].update(update)
+        with pytest.raises(ValueError,match='typed'):validate_bundle(bad,extraction)
+    bad=copy.deepcopy(bundle);bad['relations'][0]['typed_view']['native_sha256']='a'*64
+    with pytest.raises(ValueError,match='native binding trace'):validate_bundle(bad,extraction)
+    extraction['statements'][0]['qualifiers']={'approximate':True}
+    row=resolve_relations(extraction,model=model)['relations'][0]
+    assert row['typed_view']['normalization']['reason']=='unrepresented_statement_uncertainty'
+    assert row['status']=='resolved'

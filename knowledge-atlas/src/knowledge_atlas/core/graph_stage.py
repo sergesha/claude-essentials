@@ -13,6 +13,17 @@ from .extract_stage import validate_retained_extraction
 from .wiki_stage import validate_source_records
 
 
+def decode_graph_json(raw):
+    """Keep the native decimal lexeme for typed document scalars losslessly."""
+    body=json.loads(raw) if raw else None
+    if isinstance(body,list) and any(isinstance(d,dict) and 'normalized_number' in d for d in body):
+        exact=json.loads(raw,parse_float=str)
+        for normal,precise in zip(body,exact):
+            if isinstance(normal,dict) and 'normalized_number' in normal:
+                normal['normalized_number']=str(precise['normalized_number'])
+    return body
+
+
 def key(kind,value):
     return kind+'-'+hashlib.sha256(value.encode()).hexdigest()[:24]
 
@@ -298,7 +309,7 @@ class GraphStage:
         try:
             with urllib.request.urlopen(req,timeout=60) as response:
                 raw=response.read().decode();headers={k.lower():v for k,v in response.headers.items()}
-                result={'status':response.status,'headers':headers,'body':json.loads(raw) if raw else None}
+                result={'status':response.status,'headers':headers,'body':decode_graph_json(raw)}
         except urllib.error.HTTPError as error:
             result={'status':error.code,'error':error.read().decode()}
             self.trace.append({'method':method,'path':path,**result})

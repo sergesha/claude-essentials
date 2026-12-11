@@ -34,7 +34,7 @@ def canonical_record(record):
         # canonical decimal representation to the exact retained lexeme.
         try:
             number=Decimal(str(result['normalized_number']))
-            if not number.is_finite():raise ValueError('nonfinite normalized graph scalar')
+            if not number.is_finite() or abs(number.adjusted())>200 or len(number.as_tuple().digits)>200:raise ValueError('unsupported normalized graph scalar precision')
             value=format(number,'f')
             if '.' in value:value=value.rstrip('0').rstrip('.')
             result['normalized_number']='0' if value in ('-0','+0') else value
