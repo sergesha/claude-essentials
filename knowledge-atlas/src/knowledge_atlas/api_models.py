@@ -14,6 +14,10 @@ class Location(Payload):
     path: str
 
 
+class AtlasCreate(Location):
+    ontology_language: Literal["en", "zh"] = "en"
+
+
 class Source(Payload):
     source_id: str
     name: str
@@ -186,7 +190,7 @@ class Operation(Payload):
     operation_id: str
 
 
-PAYLOADS = {'wiki.pages':Payload,'wiki.read':WikiPage,'question.ask':Question,'atlas.create':Location,'atlas.list':Payload,'atlas.open':Payload,'atlas.status':Payload,
+PAYLOADS = {'wiki.pages':Payload,'wiki.read':WikiPage,'question.ask':Question,'atlas.create':AtlasCreate,'atlas.list':Payload,'atlas.open':Payload,'atlas.status':Payload,
     'packages.inspect':Payload,'packages.configure':ConfigurePackages,'sources.submit':Sources,'candidate.inspect':Candidate,
     'candidate.decide':Decision,'candidate.revise':Revision,'type.decide':TypeDecision,'search':Search,
     'evidence.read':Evidence,'knowledge.apply':Application,'feedback.record':Feedback,

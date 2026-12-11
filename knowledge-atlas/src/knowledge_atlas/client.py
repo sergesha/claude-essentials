@@ -122,7 +122,7 @@ class AtlasClient:
         return self.call(ActionRequest(action,atlas_id,request_id,expected_publication,
             payload.model_dump(exclude_unset=True),publication,as_known_at,valid_at))
 
-    def atlas_create(self,payload:models.Location,**selection)->OperationRecord:
+    def atlas_create(self,payload:models.AtlasCreate,**selection)->OperationRecord:
         return self._typed('atlas.create',payload,**selection)
 
     def atlas_list(self) -> ActionResult:

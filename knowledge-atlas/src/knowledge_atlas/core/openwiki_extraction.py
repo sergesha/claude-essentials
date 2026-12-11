@@ -182,12 +182,12 @@ ALIGNMENT_GUIDANCE = (
 )
 
 
-def resolve_native_relations(extraction, model=None, previous=None, *, model_profile=None, candidate_selector=None):
+def resolve_native_relations(extraction, model=None, previous=None, *, model_profile=None, candidate_selector=None, ontology_language="en"):
     """Keep the native alignment/admission protocol; clarify literal reporting roles."""
     from .relations import resolve_relations
     if model is None:
         return resolve_relations(extraction, model, previous, model_profile=model_profile,
-                                 candidate_selector=candidate_selector)
+                                 candidate_selector=candidate_selector,ontology_language=ontology_language)
     profile = None if not isinstance(model_profile,dict) or not model_profile else {
         **model_profile,
         'openwiki_alignment_guidance_sha256': hashlib.sha256(ALIGNMENT_GUIDANCE.encode()).hexdigest(),
@@ -200,4 +200,4 @@ def resolve_native_relations(extraction, model=None, previous=None, *, model_pro
         return model(actual)
 
     return resolve_relations(extraction, guided, previous, model_profile=profile,
-                             candidate_selector=candidate_selector)
+                             candidate_selector=candidate_selector,ontology_language=ontology_language)

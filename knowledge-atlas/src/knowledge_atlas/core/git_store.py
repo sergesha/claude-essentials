@@ -14,6 +14,7 @@ from ..atomic import write_private
 from ..storage import FORMAT
 from .extract_stage import validate_retained_extraction
 from .wiki_stage import validate_source_records
+from .ontology_language import DEFAULT_ONTOLOGY_LANGUAGE, validate_ontology_language
 
 
 def git(repo,*args,binary=False,data=None):
@@ -32,10 +33,17 @@ def package_identity(repo, revision):
     if (not isinstance(package, dict) or type(package.get('atlas_format')) is not int
             or package['atlas_format'] != FORMAT):
         raise ValueError('unsupported Git package format')
+    validate_ontology_language(package.get('ontology_language', DEFAULT_ONTOLOGY_LANGUAGE))
     identity = package.get('package_id')
     if not isinstance(identity, str) or str(uuid.UUID(identity)) != identity:
         raise ValueError('canonical package UUID required')
     return identity
+
+
+def package_ontology_language(repo, revision):
+    package_identity(repo, revision)
+    package = json.loads(git(repo, "show", revision + ":package.json"))
+    return validate_ontology_language(package.get("ontology_language", DEFAULT_ONTOLOGY_LANGUAGE))
 
 
 def project_manifest(repo, revision):
@@ -46,12 +54,13 @@ def project_manifest(repo, revision):
     return manifest
 
 
-def _repo(path):
+def _repo(path, *, ontology_language=DEFAULT_ONTOLOGY_LANGUAGE):
     if not (path/'.git').exists():
         path.mkdir(parents=True,exist_ok=False)
         git(path,'init','-q','-b','data')
         identity = str(uuid.uuid4())
-        _json(path/'package.json', {'package_id':identity, 'atlas_format':FORMAT})
+        _json(path/'package.json', {'package_id':identity, 'atlas_format':FORMAT,
+                                  'ontology_language':validate_ontology_language(ontology_language)})
         return identity
     identity = package_identity(path, 'HEAD')
     if git(path, 'diff', 'HEAD', '--', 'package.json'):
@@ -356,8 +365,12 @@ class GitStore:
             if original_dir.exists() and any(p.is_symlink() or not p.is_file() or
                     not re.fullmatch(r'[0-9a-f]{64}',p.name) for p in original_dir.iterdir()):
                 raise ValueError('invalid capture original workspace')
+        selected_language=package_ontology_language(self.root,"HEAD") if (self.root/".git").exists() else DEFAULT_ONTOLOGY_LANGUAGE
         relations = (validate_bundle(relation_bundle, extraction) if relation_bundle is not None else
-                     resolve_relations(extraction, model=relation_model, previous=relation_previous))
+                     resolve_relations(extraction, model=relation_model, previous=relation_previous,
+                         ontology_language=selected_language))
+        if relations.get("ontology_language",DEFAULT_ONTOLOGY_LANGUAGE)!=selected_language:
+            raise ValueError("relation bundle ontology_language differs from selected atlas")
         package_id=_repo(self.root)
         # Retain selected independent package pins; only managed contents change.
         modules=dict(previous)
@@ -450,6 +463,8 @@ class GitStore:
         if 'relations' in result:
             from .relations import validate_bundle
             validate_bundle(result['relations'], result['extraction'])
+            if result['relations'].get('ontology_language',DEFAULT_ONTOLOGY_LANGUAGE)!=package_ontology_language(repo,commit):
+                raise ValueError('retained relation ontology_language differs from selected package')
         if included:result['included_packages']=list(included.values())
         return result
 

@@ -110,6 +110,8 @@ def _apply_native_binding(row, statement, choice, definition, reason):
 
 
 def validate_bundle(bundle, extraction):
+    from .ontology_language import validate_ontology_language
+    validate_ontology_language(bundle.get("ontology_language", "en"))
     if bundle.get('version')!=1 or bundle.get('extraction_digest')!=digest(extraction):
         raise ValueError('relation bundle does not match extraction')
     catalog=bundle.get('catalog',[])
@@ -146,21 +148,27 @@ def validate_bundle(bundle, extraction):
     return bundle
 
 
-def resolve_relations(extraction, model=None, previous=None, *, model_profile=None, candidate_selector=None):
+def resolve_relations(extraction, model=None, previous=None, *, model_profile=None, candidate_selector=None, ontology_language="en"):
     """Bind through native phrase_align; admission and knowledge acceptance stay separate."""
     from .extract_stage import native_call, phrase_items
+    from .ontology_language import validate_ontology_language
+    ontology_language = validate_ontology_language(ontology_language)
+    if previous and previous.get("ontology_language", "en") != ontology_language:
+        if model is None:
+            raise ValueError("ontology_language changed; native realignment requires a model")
     if previous and model is None and previous.get('extraction_digest')==digest(extraction):
         return copy.deepcopy(validate_bundle(previous,extraction))
     catalog=copy.deepcopy(previous['catalog'] if previous else core_catalog())
     result={'version':1,'native_alignment':True,'extraction_digest':digest(extraction),'catalog':catalog,
-            'relations':[], 'decisions':copy.deepcopy(previous.get('decisions',[]) if previous else []),'model_calls':[]}
+            'relations':[], 'decisions':copy.deepcopy(previous.get('decisions',[]) if previous else []),'model_calls':[],
+            'ontology_language':ontology_language}
     for index,statement in enumerate(extraction.get('statements',[])):
         result['relations'].append({**copy.deepcopy(statement),'index':index,'status':'unresolved','reason':'Native mood qualifier excludes typed projection' if _has_mood(statement) else 'No native binding'})
     if model is None or not result['relations']:return validate_bundle(result,extraction)
     items=phrase_items(extraction,{r['index'] for r in result['relations'] if not _has_mood(r)})
     if not items:return validate_bundle(result,extraction)
     def align(selected_items, candidates):
-        parsed=native_call('phrase',{'items':selected_items,'catalog':candidates},model,result['model_calls'],
+        parsed=native_call('phrase',{'items':selected_items,'catalog':candidates,'ontology_language':ontology_language},model,result['model_calls'],
                            previous_calls=(previous or {}).get('model_calls'),model_profile=model_profile)
         for choice in parsed.get('choices',[]):
             if not choice.get('key'):continue
@@ -181,7 +189,7 @@ def resolve_relations(extraction, model=None, previous=None, *, model_profile=No
             return validate_bundle(result,extraction)
     unresolved={r['index'] for r in result['relations'] if r['status']=='unresolved' and not _has_mood(r)}
     if not unresolved:return validate_bundle(result,extraction)
-    proposals=native_call('proposal',{'items':phrase_items(extraction,unresolved),'catalog':catalog},model,result['model_calls'])
+    proposals=native_call('proposal',{'items':phrase_items(extraction,unresolved),'catalog':catalog,'ontology_language':ontology_language},model,result['model_calls'])
     for existing in proposals.get('existing',[]):
         key=existing['key']
         selected=[t for t in catalog if t['id']==key]
@@ -256,7 +264,8 @@ def human_decision(bundle, extraction, decision_id, *, action, actor, reason, ty
         for row in rows:row.update(status='unresolved',reason='Human admitted type; native alignment still required')
         if model is not None:
             from .extract_stage import native_call, phrase_items
-            parsed=native_call('phrase',{'items':phrase_items(extraction,set(decision['indices'])),'catalog':[t for t in updated['catalog'] if t['id']==type_id]},model,updated['model_calls'])
+            parsed=native_call('phrase',{'items':phrase_items(extraction,set(decision['indices'])),'catalog':[t for t in updated['catalog'] if t['id']==type_id],
+                'ontology_language':updated.get('ontology_language','en')},model,updated['model_calls'])
             for choice in parsed.get('choices',[]):
                 if choice.get('key')!=type_id:continue
                 statement=extraction['statements'][choice['id']]
@@ -266,22 +275,29 @@ def human_decision(bundle, extraction, decision_id, *, action, actor, reason, ty
     return validate_bundle(updated,extraction)
 
 
-def propose_resolution(store, base, *, actor, recorded_at, base_publication=None, model=None, human=None):
+def propose_resolution(store, base, *, actor, recorded_at, base_publication=None, model=None, human=None, ontology_language=None):
     """Resolve retained extraction without rerunning ingestion or accepting knowledge."""
     from .knowledge import propose_records
     from .publication import commit_files
-    from .git_store import git
+    from .git_store import git, package_ontology_language
+    from .ontology_language import validate_ontology_language
+    selected_language=package_ontology_language(store.root,base)
+    if ontology_language is not None and validate_ontology_language(ontology_language)!=selected_language:
+        raise ValueError("ontology_language differs from selected atlas")
+    ontology_language=selected_language
     old=store.read(base)
     previous=old.get('relations')
+    if previous and previous.get('ontology_language','en')!=ontology_language:
+        raise ValueError('retained ontology_language differs from selected atlas')
     if human:
         if previous is None:raise TypeDecisionUnavailable('no pending relation decisions')
         bundle=human_decision(previous,old['extraction'],actor=actor,model=model,**human)
     else:
         if old.get('wiki',{}).get('compiler') == 'openwiki-code-brain':
             from .openwiki_extraction import resolve_native_relations
-            bundle=resolve_native_relations(old['extraction'],model=model,previous=previous)
+            bundle=resolve_native_relations(old['extraction'],model=model,previous=previous,ontology_language=ontology_language)
         else:
-            bundle=resolve_relations(old['extraction'],model=model,previous=previous)
+            bundle=resolve_relations(old['extraction'],model=model,previous=previous,ontology_language=ontology_language)
     candidate=propose_records(store,base,[],actor=actor,method='Controlled relation resolution',
         reason='Resolve relation types; knowledge acceptance remains separate',recorded_at=recorded_at,
         base_publication=base_publication)

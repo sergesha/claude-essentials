@@ -44,6 +44,10 @@ leaves the first addressable on the same service.
 Supply external filesystem paths for explicit data management through
 `atlas.create` and `archive.restore`.
 
+### Ontology language at creation
+
+`atlas.create` accepts `payload: {"path": "/path/to/new-atlas", "ontology_language": "zh"}`. English (`en`) is the default; the native prompt languages implemented here are `en` and `zh` (actual-model language quality is evaluated separately). The selection is part of the atlas package and its native relation request identity, not a choice of input language. Unsupported choices are rejected rather than silently falling back. For typed Python use `AtlasCreate(path=..., ontology_language="zh")`.
+
 ## Configure a child layout
 
 `packages.configure` requires the parent `atlas_id`, a UUID `request_id`, an
