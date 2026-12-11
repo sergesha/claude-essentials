@@ -44,6 +44,10 @@ leaves the first addressable on the same service.
 Supply external filesystem paths for explicit data management through
 `atlas.create` and `archive.restore`.
 
+### Experimental normalized-value search
+
+`search` can take a `normalized_filter` without a text query (an exact selected-publication filter), or combine it with a text/vector/hybrid query. Use the returned attribute record's exact `normalized_type_scope` (package UUID, type key and admitted definition digest), not a bare type name. Numeric bounds are decimal strings and require canonical `unit` and `scale_power` (`USD`, `6` means USD million); for example `{"normalized_filter":{"type_scope":"<record.normalized_type_scope>","kind":"number","unit":"USD","scale_power":6,"ge":"100","lt":"1000"}}`. Calendar/instant predicates require the explicit precision (`year`, `month`, `day` or `hour`, `minute`, `second` respectively); instants require the source's explicit offset. Use `eq`, or lower/upper `gt`/`ge` and `lt`/`le` bounds. Exact is the default uncertainty filter; `uncertainty: "approximate"` explicitly selects qualified approximate values. Text supports equality. The backend verifies its native selected-commit graph result against retained accepted content and applies eligibility before ranking; failed or unsupported predicates never broaden to unfiltered search. Raw-only records and unresolved normalization are not typed matches. The normalized evidence and original quote are retained in the record payload.
+
 ### Ontology language at creation
 
 `atlas.create` accepts `payload: {"path": "/path/to/new-atlas", "ontology_language": "zh"}`. English (`en`) is the default; the native prompt languages implemented here are `en` and `zh` (actual-model language quality is evaluated separately). The selection is part of the atlas package and its native relation request identity, not a choice of input language. Unsupported choices are rejected rather than silently falling back. For typed Python use `AtlasCreate(path=..., ontology_language="zh")`.

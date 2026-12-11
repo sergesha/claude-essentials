@@ -121,8 +121,23 @@ class TypeDecision(Candidate):
     recorded_at: str
 
 
+class NormalizedFilter(Payload):
+    type_scope: str
+    kind: Literal['number','calendar','instant','text']
+    unit: str | None = None
+    scale_power: int | None = None
+    precision: str | None = None
+    uncertainty: Literal['exact','approximate'] = 'exact'
+    eq: str | None = None
+    gt: str | None = None
+    ge: str | None = None
+    lt: str | None = None
+    le: str | None = None
+
+
 class Search(Payload):
-    query: str
+    query: str | None = None
+    normalized_filter: NormalizedFilter | None = None
     mode: Literal['vector','fts','hybrid'] = 'hybrid'
     count: int = 10
     eligible: list[str] | None = None

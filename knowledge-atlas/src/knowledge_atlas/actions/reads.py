@@ -53,7 +53,8 @@ def read_action(context):
             if eligible is not None and (not isinstance(eligible,list) or not all(isinstance(r,str) for r in eligible)):
                 raise AtlasError('invalid_request', 'eligible must be an array of record IDs')
             result = reader.search(data.get('query'), mode=data.get('mode','hybrid'), count=count,
-                eligible=eligible, purpose={'application':'recommendation'}.get(data.get('purpose'),data.get('purpose','research')))
+                eligible=eligible, purpose={'application':'recommendation'}.get(data.get('purpose'),data.get('purpose','research')),
+                normalized_filter=data.get('normalized_filter'))
         elif request.action == 'evidence.read':
             result = reader.retrieve_evidence(_record_id(data))
             if result is not None and data.get('expand'):
