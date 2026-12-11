@@ -101,6 +101,15 @@ TYPED_PROPOSAL_GUIDANCE = (
     "A proposal is only a request for independent admission and native realignment; it is not knowledge acceptance."
 )
 
+# A real capability of the approved Atlas typed search/query contract, not
+# a fabricated domain fact or a relaxation of admission and alignment.
+TYPED_QUERY_QUESTION = (
+    "Which explicitly stated properties of their actual bearers can be searched "
+    "or compared as numbers with compatible units, currency and scale, or dates "
+    "and times with explicit precision, while preserving the original evidence "
+    "and uncertainty?"
+)
+
 
 def _raw_refinement_candidate(row):
     raw=row.get('value')
@@ -283,7 +292,10 @@ def resolve_relations(extraction, model=None, previous=None, *, model_profile=No
             (unresolved,catalog,None,False),
             (refinement,[t for t in catalog if t['id']!='has_property'],TYPED_PROPOSAL_GUIDANCE,True)):
         if not indices:continue
-        parsed=native_call('proposal',{'items':phrase_items(extraction,indices),'catalog':candidates,'ontology_language':ontology_language},model,result['model_calls'],guidance=guidance,optional_refinement=optional)
+        payload={'items':phrase_items(extraction,indices),'catalog':candidates,'ontology_language':ontology_language}
+        if optional:
+            payload['questions']=[{'id':0,'text':TYPED_QUERY_QUESTION}]
+        parsed=native_call('proposal',payload,model,result['model_calls'],guidance=guidance,optional_refinement=optional)
         for field in ('existing','proposals'):proposals[field].extend(parsed.get(field,[]))
     for existing in proposals.get('existing',[]):
         key=existing['key']

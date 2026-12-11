@@ -127,14 +127,20 @@ def test_generic_attribute_is_enriched_only_through_native_review_and_alignment(
         if request['operation']=='phrase' and 'annual_revenue' not in request['messages'][1]['content']:
             return {'b':[[0,'has_property','forward']]}
         if request['operation']=='proposal':
+            from knowledge_atlas.core.relations import TYPED_QUERY_QUESTION
             assert 'generic has_property' in request['messages'][0]['content']
             assert '- has_property ·' not in request['messages'][1]['content']
+            assert 'q0: '+TYPED_QUERY_QUESTION in request['messages'][1]['content']
+            reply=proposal_model(request)
+            reply['p'][0]['q']=[0]
+            return reply
         return proposal_model(request)
     result=resolve_relations(extraction,model=model)
     row=result['relations'][0]
     assert row['status']=='resolved' and row['type_id']=='annual_revenue'
     assert row['typed_view']['normalization']['value']['decimal']=='5000'
     assert row['typed_refinement']['original_native_binding']['key']=='has_property'
+    assert result['catalog'][-1]['native_proposal']['questions']==[0]
 
 
 def test_generic_attribute_survives_failed_or_human_typed_refinement():
