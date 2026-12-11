@@ -14,7 +14,8 @@ from .feedback import compilation_impact
 async def ingest(store, evidence, sources, *, recorded_at, model, agent=None,
                  previous_commit=None, resume_wiki=None, resume_extraction=None, resume_workspace=None,
                  extract_workers=2, model_profile=None, relation_model_profile=None, remove_sources=(),
-                 source_set=None, source_records=None, openwiki_root=None, wiki_model_profile=None, correction_instructions=None):
+                 source_set=None, source_records=None, openwiki_root=None, wiki_model_profile=None, correction_instructions=None,
+                 ontology_language="en"):
     evidence=Path(evidence);evidence.mkdir(parents=True,exist_ok=False)
     execution={'status':'running','recorded_at':recorded_at,'previous_commit':previous_commit,
                'sources':copy.deepcopy(sources),'remove_sources':list(remove_sources),'resumed':{'wiki':resume_wiki is not None,'extraction':resume_extraction is not None,'workspace':str(resume_workspace) if resume_workspace else None},'stages':{}}
@@ -112,12 +113,12 @@ async def ingest(store, evidence, sources, *, recorded_at, model, agent=None,
         if source_set is not None:
             from .openwiki_extraction import resolve_native_relations
             relations=resolve_native_relations(extraction,tracked,previous=previous.get('relations') if previous else None,
-                                               model_profile=relation_model_profile)
+                                               model_profile=relation_model_profile,ontology_language=ontology_language)
         else:
             relations=resolve_relations(extraction,tracked,previous=previous.get('relations') if previous else None,
-                                        model_profile=relation_model_profile)
+                                        model_profile=relation_model_profile,ontology_language=ontology_language)
         save('relations',relations);execution['stages']['relations_seconds']=time.monotonic()-begin
-        errors=[c['error'] for c in relations['model_calls'] if c.get('error')]
+        errors=[c['error'] for c in relations['model_calls'] if c.get('error') and not c.get('optional_refinement')]
         if errors:raise RuntimeError('native relation transport failed: '+'; '.join(errors))
         begin=time.monotonic()
         if previous_commit:

@@ -14,6 +14,10 @@ class Location(Payload):
     path: str
 
 
+class AtlasCreate(Location):
+    ontology_language: Literal["en"] = "en"
+
+
 class Source(Payload):
     source_id: str
     name: str
@@ -117,8 +121,23 @@ class TypeDecision(Candidate):
     recorded_at: str
 
 
+class NormalizedFilter(Payload):
+    type_scope: str
+    kind: Literal['number','calendar','instant','text']
+    unit: str | None = None
+    scale_power: int | None = None
+    precision: str | None = None
+    uncertainty: Literal['exact','approximate'] = 'exact'
+    eq: str | None = None
+    gt: str | None = None
+    ge: str | None = None
+    lt: str | None = None
+    le: str | None = None
+
+
 class Search(Payload):
-    query: str
+    query: str | None = None
+    normalized_filter: NormalizedFilter | None = None
     mode: Literal['vector','fts','hybrid'] = 'hybrid'
     count: int = 10
     eligible: list[str] | None = None
@@ -186,7 +205,7 @@ class Operation(Payload):
     operation_id: str
 
 
-PAYLOADS = {'wiki.pages':Payload,'wiki.read':WikiPage,'question.ask':Question,'atlas.create':Location,'atlas.list':Payload,'atlas.open':Payload,'atlas.status':Payload,
+PAYLOADS = {'wiki.pages':Payload,'wiki.read':WikiPage,'question.ask':Question,'atlas.create':AtlasCreate,'atlas.list':Payload,'atlas.open':Payload,'atlas.status':Payload,
     'packages.inspect':Payload,'packages.configure':ConfigurePackages,'sources.submit':Sources,'candidate.inspect':Candidate,
     'candidate.decide':Decision,'candidate.revise':Revision,'type.decide':TypeDecision,'search':Search,
     'evidence.read':Evidence,'knowledge.apply':Application,'feedback.record':Feedback,

@@ -2,7 +2,7 @@
 
 The service keeps operation bookkeeping in its external data directory. Canonical atlas identity, content, decisions and publication history remain in PoC9-compatible Git packages. Deleting an operation database does not delete canonical knowledge; portable archive recovery is a separate operation.
 
-`atlas.create` requires an unused external destination and returns its new UUID.
+`atlas.create` requires an unused external destination and returns its new UUID and ontology language. The current ontology setting is `en` (default) only. Other languages are not exposed as ontology options; source text may be multilingual. The choice is retained in its canonical Git package, independent of source language; unsupported choices fail explicitly. The native proposal prompt uses that selection while raw quotations stay unchanged. `atlas.open` and `atlas.status` expose the selected language.
 `archive.restore` registers the recovered UUID after projection replay succeeds.
 `atlas.list` lists registered projects and their READY states. `atlas.open` verifies
 the registered repository for the supplied UUID. `atlas.status` separates READY

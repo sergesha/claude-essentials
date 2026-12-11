@@ -1601,7 +1601,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 [[package]]
 name = "utopia-extract"
 version = "0.1.0"
-source = "git+https://github.com/deeplethe/utopia?rev=4fec6cb5108895288405e1ffdabae63b76579f3a#4fec6cb5108895288405e1ffdabae63b76579f3a"
+source = "git+https://github.com/deeplethe/utopia?rev=1f0de34c249f7897cde465592f6953335eda556c#1f0de34c249f7897cde465592f6953335eda556c"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1614,7 +1614,7 @@ dependencies = [
 [[package]]
 name = "utopia-llm"
 version = "0.1.0"
-source = "git+https://github.com/deeplethe/utopia?rev=4fec6cb5108895288405e1ffdabae63b76579f3a#4fec6cb5108895288405e1ffdabae63b76579f3a"
+source = "git+https://github.com/deeplethe/utopia?rev=1f0de34c249f7897cde465592f6953335eda556c#1f0de34c249f7897cde465592f6953335eda556c"
 dependencies = [
  "anyhow",
  "async-stream",

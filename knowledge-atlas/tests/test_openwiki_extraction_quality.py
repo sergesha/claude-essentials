@@ -317,6 +317,9 @@ def test_c3_recorded_six_depot_omission_recovers_native_numeric_literal_rows():
     # Actual native phrase alignment must be able to bind the repaired value
     # wire shape as the existing literal attribute type; no custom remapping.
     def align(request):
+        # Optional native typed enrichment may follow a valid literal binding.
+        # In this replay no more specific type is proposed; raw rows must remain.
+        if request['operation']=='proposal':return {'p':[],'existing':[]}
         assert request['operation']=='phrase',request['operation']
         return {'b':[[i,'has_property','forward'] for i in range(6)]+[[6,'uses','forward']]}
     relations=resolve_relations(result,align)
@@ -481,6 +484,64 @@ def test_exact_attribute_bearer_native_relation_and_empty_profile_no_cache():
     assert calls == ['open', 'phrase', 'phrase']
     assert not second['model_calls'][0].get('reused')
     assert second['relations'] == first['relations']
+
+
+@pytest.mark.skipif(not os.environ.get('POC9_EXTRACT_BIN'), reason='explicit pinned native Utopia parser required')
+def test_direct_attribute_owner_and_distinct_description_replay():
+    """Retained actual-model response on native wire; not an LLM quality guarantee."""
+    import hashlib
+    from knowledge_atlas.core.openwiki_extraction import (
+        DIRECT_ATTRIBUTE_GUIDANCE, BEARER_GUIDANCE, REPORTING_GUIDANCE,
+        QUALITY_VERSION, profile_for_native,
+    )
+    q1 = "Northwind's audited 2025 annual revenue was $5 billion (USD)."
+    q2 = 'Its 2024 annual revenue was $4.2 billion (USD).'
+    q3 = 'The 2026 forecast is not known.'
+    q4 = "The gauge's nominal rating does not imply measured consumption."
+    q5 = 'The gauge weighs 2 kg.'
+    q6 = "The sampler's test asserts sample(3) equals 6."
+    rows = [q1, q2, q3, q4, q5, q6]
+    wiki, pages = bundle(rows, control=False)
+    # Actual response from the scoped trial; retain the native meanings and
+    # exercise ownership without collapsing a rating or reported expectation.
+    raw = {'e': [['Northwind', 'company', 1], ['forecast', 'forecast', 1],
+                 ["gauge's nominal rating", 'nominal rating', 0],
+                 ['measured consumption', 'consumption', 1], ['gauge', 'gauge', 1],
+                 ["sampler's test", 'test', 0]], 's': [
+        [q1, 'Northwind', 'audited annual revenue was', None, '$5 billion (USD)', None, '2025', None],
+        [q2, 'Northwind', 'annual revenue was', None, '$4.2 billion (USD)', None, '2024', None],
+        [q3, 'forecast', 'is', None, 'not known', None, '2026', None],
+        [q4, "gauge's nominal rating", 'does not imply', 'measured consumption', None, None, None, None],
+        [q5, 'gauge', 'weighs', None, '2 kg', None, None, None],
+        [q6, "sampler's test", 'asserts', None, 'sample(3) equals 6', None, None, None],
+    ], 'n': [], 't': []}
+    calls = []
+    def provider(req):
+        calls.append(req)
+        assert req['operation'] == 'open'
+        system = req['messages'][0]['content']
+        assert GUIDANCE in system and DIRECT_ATTRIBUTE_GUIDANCE in system
+        assert BEARER_GUIDANCE in system and REPORTING_GUIDANCE in system
+        return {'raw_response': json.dumps(raw, ensure_ascii=False)}
+
+    old_guidance = GUIDANCE.removesuffix('\n' + DIRECT_ATTRIBUTE_GUIDANCE)
+    old_hash = hashlib.sha256((old_guidance + '\n' + RETRY_GUIDANCE).encode()).hexdigest()
+    profile = profile_for_native(PROFILE)
+    assert QUALITY_VERSION == 8
+    assert profile['openwiki_extraction_quality_version'] == QUALITY_VERSION
+    assert profile['openwiki_extraction_guidance_sha256'] != old_hash
+    result = extract_native(wiki, pages, provider, model_profile=PROFILE, max_workers=1)
+    assert len(calls) == 1
+    assert result['native_claim_coverage']['affected_pages'] == []
+    assert result['native_claim_coverage']['retried_pages'] == []
+    assert [(r['quote'], r['subject'], r['phrase'], r['object'], r['value'], r['when'])
+            for r in result['statements']] == [
+        (r[0], r[1], r[2], r[3], r[4], r[6]) for r in raw['s']]
+    assert result['model_calls'][0]['cache_contract']['model_profile'] == profile
+    calls.clear()
+    again = extract_native(wiki, pages, provider, previous=result, previous_wiki=pages,
+                           model_profile=PROFILE, max_workers=1)
+    assert not calls and again['model_calls'][0]['reused']
 
 
 @pytest.mark.skipif(not os.environ.get('POC9_EXTRACT_BIN'), reason='explicit pinned native Utopia parser required')

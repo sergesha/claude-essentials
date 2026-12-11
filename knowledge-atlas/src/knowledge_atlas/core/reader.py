@@ -126,9 +126,12 @@ class AtlasReader:
                     pending.append(parent)
         return {rid for token, rid in roots if (token, rid) not in denied}
 
-    def search(self, query, *, mode='hybrid', count=10, eligible=None, purpose='research'):
-        if mode not in ('vector', 'fts', 'hybrid') or not isinstance(query, str) or not query.strip():
-            raise ValueError('nonempty query and supported search mode required')
+    def search(self, query=None, *, mode='hybrid', count=10, eligible=None, purpose='research', normalized_filter=None):
+        from .typed_query import validate_normalized_filter, normalized_matches
+        predicate=validate_normalized_filter(normalized_filter) if normalized_filter is not None else None
+        ranked=isinstance(query,str) and bool(query.strip())
+        if mode not in ('vector','fts','hybrid') or (not ranked and predicate is None) or (query is not None and not isinstance(query,str)):
+            raise ValueError('nonempty query or normalized filter and supported search mode required')
         if type(count) is not int or count < 1:
             raise ValueError('positive result count required')
         if purpose not in ('research', 'recommendation'):
@@ -144,6 +147,16 @@ class AtlasReader:
         if not allowed:
             return {**base, 'status': 'no_eligible_records'}
         try:
+            if predicate is not None:
+                expected={rid for rid,record in self.records.items() if normalized_matches(record,predicate)}
+                actual=self.graph.normalized_keys(self.receipt['graph_commit'],predicate)
+                if actual!=expected:raise ValueError('native normalized result differs from selected retained content')
+                allowed &= actual
+                base['normalized_filter']=predicate
+                if not allowed:return {**base,'status':'no_matches','graph_commit':self.receipt['graph_commit']}
+                if not ranked:
+                    hits=[{'record':self.records[rid],'distance':None} for rid in sorted(allowed)[:count]]
+                    return {**base,'status':'matches','score_type':'typed_filter','hits':hits,'graph_commit':self.receipt['graph_commit']}
             docs = self.graph.documents(self.receipt['graph_commit'])
             chunks = {short_id(d['@id']): d for d in docs
                       if d['@type'] == 'Chunk' and short_id(d['record']) in allowed}

@@ -11,12 +11,15 @@ import re
 from .extraction_passage import extraction_passage
 from .extract_stage import extract_wiki
 
-QUALITY_VERSION = 7
+QUALITY_VERSION = 8
 REPORTING_GUIDANCE = (
     "When a sentence explicitly reports, asserts, records, tests, expects or evaluates a proposition, preserve the actual source or reporter as the subject of that reporting predicate and the complete propositional literal as its value if it is not an entity. If an explicit tested assertion specifies a function call/input and expected output, the test asserts the stated expectation; do not turn it into an independently observed execution or a bare output of the function. Preserve the complete argument and expected value and the reporting verb. Keep separate independent direct facts and reported content, with exact original quotations. Use only the native object/value wire and source text."
 )
 BEARER_GUIDANCE = (
     "Choose the exact grammatical and semantic bearer of each assertion, including named descriptions. When the source asserts a relation, class membership, negation or limitation about an entity’s attribute, rating, capacity, specification, or reported value rather than about the entity itself, declare that named attribute/description as the subject entity and preserve the relation as written. Do not collapse the bearer into its owning object or put the subject description into the relation phrase. A nominal rating that does not imply measurement is about that nominal rating, not the whole device, and a design limit is about the capacity or specification, not the whole equipment. Retain separate direct attribute values of the owning entity where stated. Do not create an inferred bearer or change the actual source statement."
+)
+DIRECT_ATTRIBUTE_GUIDANCE = (
+    "For a direct literal-valued assertion of a named entity's property, retain the explicit owner as subject and the actual property as phrase. Resolve a possessive pronoun only to its explicit source antecedent. Do not substitute an unowned abstract property name for that owner. This does not change assertions about the property, rating, specification, report or other named description itself: keep their actual bearer distinct, and retain any independently stated owner link. Preserve the explicitly stated time in the native temporal slots when it is the time of that assertion, and retain scope, attribution, units, conditions and uncertainty. An explicitly unknown value is an unknown-state assertion, not an invented number or an empty statement: keep exactly one non-null object or value. Do not invent a bearer, link, qualifier or value not established by the source."
 )
 GUIDANCE = (
     "Read the entire current document. Extract each distinct material factual assertion, "
@@ -29,7 +32,7 @@ GUIDANCE = (
     "For example, a quote 'Storage capacity is 113 units.' has object null and value '113 units', not an entity named '113 units'. "
     "Navigation and page descriptions are not domain facts. "
     "Do not fabricate a typed assertion when source meaning is unresolved."
-    + "\n" + REPORTING_GUIDANCE + "\n" + BEARER_GUIDANCE
+    + "\n" + REPORTING_GUIDANCE + "\n" + BEARER_GUIDANCE + "\n" + DIRECT_ATTRIBUTE_GUIDANCE
 )
 RETRY_GUIDANCE = (
     "A prior extraction did not represent one or more verbatim material Claim spans, "
@@ -182,12 +185,12 @@ ALIGNMENT_GUIDANCE = (
 )
 
 
-def resolve_native_relations(extraction, model=None, previous=None, *, model_profile=None, candidate_selector=None):
+def resolve_native_relations(extraction, model=None, previous=None, *, model_profile=None, candidate_selector=None, ontology_language="en"):
     """Keep the native alignment/admission protocol; clarify literal reporting roles."""
     from .relations import resolve_relations
     if model is None:
         return resolve_relations(extraction, model, previous, model_profile=model_profile,
-                                 candidate_selector=candidate_selector)
+                                 candidate_selector=candidate_selector,ontology_language=ontology_language)
     profile = None if not isinstance(model_profile,dict) or not model_profile else {
         **model_profile,
         'openwiki_alignment_guidance_sha256': hashlib.sha256(ALIGNMENT_GUIDANCE.encode()).hexdigest(),
@@ -200,4 +203,4 @@ def resolve_native_relations(extraction, model=None, previous=None, *, model_pro
         return model(actual)
 
     return resolve_relations(extraction, guided, previous, model_profile=profile,
-                             candidate_selector=candidate_selector)
+                             candidate_selector=candidate_selector,ontology_language=ontology_language)

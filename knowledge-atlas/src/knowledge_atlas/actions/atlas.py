@@ -2,7 +2,8 @@
 from datetime import datetime, timezone
 import json
 from ..contracts import ActionResult, AtlasError
-from ..core.git_store import GitStore, _repo, _json, _commit, git
+from ..core.git_store import GitStore, _repo, _json, _commit, git, package_ontology_language
+from ..core.ontology_language import DEFAULT_ONTOLOGY_LANGUAGE, validate_ontology_language
 from ..core.publication import Publications
 from ..core.decision_receipts import decision_inventory, review_inventory
 from ..operations import register_atlas, database
@@ -11,16 +12,20 @@ from ..project_registry import list_projects, project_store, resolve_project
 
 def create_atlas(context):
     path = context.atlas_path
+    try:
+        ontology_language = validate_ontology_language(context.request.payload.get("ontology_language", DEFAULT_ONTOLOGY_LANGUAGE))
+    except ValueError as error:
+        raise AtlasError("invalid_request", str(error)) from error
     if path.exists():
         raise AtlasError('destination_exists', 'create requires an unused atlas path', 409)
     path.mkdir(parents=True, exist_ok=False)
     store = GitStore(path)
-    identity = _repo(store.root)
+    identity = _repo(store.root, ontology_language=ontology_language)
     _json(store.root/'manifest.json', {'package_id':identity, 'status':'candidate', 'accepted_at':None, 'proposal_base_publication':None,
            'recorded_at':datetime.now(timezone.utc).isoformat(), 'modules':{}})
     commit = _commit(store.root, 'Initialize empty atlas package')
     register_atlas(context.service, identity, path)
-    return ActionResult(data={'atlas_id':identity,'path':str(path),'content_commit':commit},
+    return ActionResult(data={'atlas_id':identity,'path':str(path),'content_commit':commit,'ontology_language':ontology_language},
                         canonical_effects={'created_atlas':identity})
 
 
@@ -42,7 +47,8 @@ def list_atlases(service, request):
 
 def open_atlas(context):
     binding = context.project_binding
-    return ActionResult(data={'atlas_id': binding.atlas_id, 'path': str(binding.path)},
+    return ActionResult(data={'atlas_id': binding.atlas_id, 'path': str(binding.path),
+                              'ontology_language':package_ontology_language(GitStore(binding.path).root,'HEAD')},
                         publication=Publications(GitStore(binding.path)).ready())
 
 
@@ -85,6 +91,7 @@ def atlas_status(context):
         elif statuses[candidate] != 'accepted_pending_publication':
             statuses[candidate] = 'accepted_pending_decision'
     return ActionResult(data={'atlas_id':identity, 'path':str(context.atlas_path),
+                             'ontology_language':package_ontology_language(store.root,'HEAD'),
                              'matching_decision_receipt':bool(ready),
                              'candidate_statuses':statuses,
                              'active_operations':active, 'runtime_configured':context.service.runtime is not None,

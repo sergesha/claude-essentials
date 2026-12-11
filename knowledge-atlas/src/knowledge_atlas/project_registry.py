@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from .contracts import AtlasError, ServiceContext
-from .core.git_store import GitStore, git, package_identity, project_manifest
+from .core.git_store import GitStore, git, package_identity, project_manifest, package_ontology_language
 from .core.composition import validate_layout
 
 
@@ -97,7 +97,11 @@ def project_configuration(service: ServiceContext, binding: ProjectBinding) -> d
     graph = service.configuration.get('graph', {})
     if not isinstance(graph, dict):
         raise AtlasError('invalid_configuration', 'graph configuration must be an object', 422)
-    return {**service.configuration, 'graph': {**graph, 'database': binding.graph_database}}
+    try:
+        language = package_ontology_language(GitStore(binding.path).root, 'HEAD')
+    except ValueError as error:
+        raise AtlasError('invalid_configuration', str(error), 422) from error
+    return {**service.configuration, 'ontology_language': language, 'graph': {**graph, 'database': binding.graph_database}}
 
 
 def graph_endpoint(url):

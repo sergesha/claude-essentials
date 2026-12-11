@@ -181,7 +181,8 @@ def execute_native(payload):
             remove_sources=prepared.removed_sources, source_set=prepared.source_set,
             source_records=prepared.source_records,openwiki_root=openwiki_root,wiki_model_profile=models.effective_profile('wiki'),
             correction_instructions=data.get('instructions') if revision else None,model_profile=models.effective_profile('open'),
-            relation_model_profile=models.effective_profile('phrase')))
+            relation_model_profile=models.effective_profile('phrase'),
+            ontology_language=payload['configuration'].get('ontology_language','en')))
         candidate = execution['candidate']['commit']
         # Initial ingests also need a durable candidate reference.
         git(store.root,'update-ref','refs/poc9/proposals/'+candidate,candidate)
@@ -189,6 +190,7 @@ def execute_native(payload):
         try:
             candidate = propose_resolution(store, data['candidate'], actor=data['actor'], recorded_at=recorded_at,
                 base_publication=request.expected_publication, model=models,
+                ontology_language=payload['configuration'].get('ontology_language','en'),
                 human={key:data[key] for key in ('decision_id','action','reason','type_id') if key in data})
         except TypeDecisionUnavailable as error:
             raise AtlasError('type_decision_unavailable', str(error), 422) from error

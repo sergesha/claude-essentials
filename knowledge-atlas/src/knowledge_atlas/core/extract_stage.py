@@ -38,13 +38,23 @@ def response_text(response):
     return json.dumps(response,ensure_ascii=False)
 
 
-def native_call(stage, payload, model, calls, *, previous_calls=None, model_profile=None):
-    request={'operation':stage,'messages':native(stage+'_prepare',payload)}
+def native_call(stage, payload, model, calls, *, previous_calls=None, model_profile=None, guidance=None, optional_refinement=False):
+    try:
+        request={'operation':stage,'messages':native(stage+'_prepare',payload)}
+    except (ValueError,RuntimeError,OSError) as error:
+        if not optional_refinement:raise
+        calls.append({'request':{'operation':stage,'payload':copy.deepcopy(payload)},'error':str(error),'optional_refinement':True})
+        return {'error':str(error)}
+    if guidance:
+        request['messages'][0]['content']+='\n\n'+guidance
     trace={'request':copy.deepcopy(request)};calls.append(trace)
+    if optional_refinement:trace['optional_refinement']=True
+    binary=Path(os.environ.get('POC9_EXTRACT_BIN',str(ROOT/'extract/target/debug/poc9-extract')))
+    if binary.is_file():trace['native_sha256']=hashlib.sha256(binary.read_bytes()).hexdigest()
     if stage=='phrase' and isinstance(model_profile,dict) and model_profile:
         binary=Path(os.environ.get('POC9_EXTRACT_BIN',str(ROOT/'extract/target/debug/poc9-extract')))
         contract={'model_profile':copy.deepcopy(model_profile),
-                  'native_sha256':hashlib.sha256(binary.read_bytes()).hexdigest()}
+                  'native_sha256':trace.get('native_sha256') or hashlib.sha256(binary.read_bytes()).hexdigest()}
         basis={'request':request,'payload':payload,'contract':contract}
         key=hashlib.sha256(json.dumps(basis,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
         trace.update(cache_contract=contract,cache_payload=copy.deepcopy(payload),cache_key=key)
