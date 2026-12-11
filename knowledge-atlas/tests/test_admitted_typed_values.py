@@ -128,6 +128,7 @@ def test_generic_attribute_is_enriched_only_through_native_review_and_alignment(
             return {'b':[[0,'has_property','forward']]}
         if request['operation']=='proposal':
             assert 'generic has_property' in request['messages'][0]['content']
+            assert '- has_property ·' not in request['messages'][1]['content']
         return proposal_model(request)
     result=resolve_relations(extraction,model=model)
     row=result['relations'][0]
@@ -159,3 +160,62 @@ def test_optional_typed_refinement_transport_error_leaves_raw_valid():
     result=resolve_relations(extraction,model=model)
     assert result['relations'][0]['status']=='resolved' and result['relations'][0]['type_id']=='has_property'
     assert result['model_calls'][-1]['optional_refinement'] and result['model_calls'][-1]['error']
+
+
+def test_overlapping_typed_proposals_do_not_replace_pending_question():
+    from knowledge_atlas.core.relations import human_decision
+    extraction,proposal_model,_=fixture()
+    def model(req):
+        if req['operation']=='phrase':return {'b':[[0,'has_property','forward']]}
+        if req['operation']=='proposal':
+            response=proposal_model(req);second={**response['p'][0],'key':'fiscal_revenue','label':'Fiscal revenue'}
+            response['p'].append(second);return response
+        return {'decision':'human','uncertain':True,'reason':'Review needed','question':'Confirm'}
+    bundle=resolve_relations(extraction,model=model)
+    assert len(bundle['decisions'])==1
+    row=bundle['relations'][0];assert row['typed_refinement']['decision_id']==bundle['decisions'][0]['id']
+    assert row['typed_refinement']['status']=='needs_human'
+    rejected=human_decision(bundle,extraction,bundle['decisions'][0]['id'],action='reject',actor='Fixture',reason='Keep raw')
+    assert rejected['relations'][0]['type_id']=='has_property'
+
+
+def test_unqualified_refinement_attempt_is_retained_and_verified_but_not_projected():
+    extraction,proposal_model,_=fixture('€30 million','Revenue was €30 million.')
+    def model(request):
+        if request['operation']=='phrase' and 'annual_revenue' not in request['messages'][1]['content']:
+            return {'b':[[0,'has_property','forward']]}
+        return proposal_model(request)
+    bundle=resolve_relations(extraction,model=model);row=bundle['relations'][0]
+    assert row['type_id']=='has_property' and 'typed_view' not in row
+    assert row['typed_refinement']['attempt']['view']['normalization']['reason']=='native_rejected'
+    assert row['typed_refinement']['status']=='unqualified'
+    validate_bundle(bundle,extraction)
+    bad=copy.deepcopy(bundle);bad['relations'][0]['typed_refinement']['attempt']['view']['normalization']['raw']='500'
+    with pytest.raises(ValueError,match='typed'):validate_bundle(bad,extraction)
+
+
+@pytest.mark.parametrize('human',[False,True])
+def test_typed_refinement_reuse_of_untyped_specific_type_preserves_generic_raw(human):
+    from knowledge_atlas.core.relations import core_catalog,human_decision
+    extraction,proposal_model,_=fixture()
+    definition={'id':'raw_revenue','kind':'attribute','definition':'Raw revenue description',
+                'subject_role':'bearer','object_role':'raw text'}
+    previous={'catalog':core_catalog()+[{**definition,'origin':'automatic','decision_id':'prior'}],
+              'decisions':[{'id':'prior','proposal':definition,'review':{'decision':'accept','uncertain':False,
+                  'reason':'Reviewed raw semantics','why_existing_insufficient':'Raw specialization'}}]}
+    count=0
+    def model(request):
+        nonlocal count
+        if request['operation']=='phrase':
+            count+=1;return {'b':[[0,'has_property' if count==1 else 'raw_revenue','forward']]}
+        if request['operation']=='review_extension':
+            return {'decision':'human' if human else 'reuse','uncertain':human,'reason':'Keep raw',
+                    'question':'Use the existing raw type?','type_id':'raw_revenue','meaning_preserved':True}
+        return proposal_model(request)
+    bundle=resolve_relations(extraction,model=model,previous=previous)
+    if human:
+        bundle=human_decision(bundle,extraction,bundle['relations'][0]['typed_refinement']['decision_id'],
+                action='reuse',actor='Fixture',reason='Keep raw semantics',type_id='raw_revenue',model=lambda req:{'b':[[0,'raw_revenue','forward']]})
+    row=bundle['relations'][0]
+    assert row['status']=='resolved' and row['type_id']=='has_property' and 'typed_view' not in row
+    assert row['typed_refinement']['status']=='reused_raw'
