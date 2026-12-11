@@ -42,15 +42,22 @@ def _local_records(snapshot,commit):
              'status':manifest['status'],'links':list(links)}
         if manifest.get('accepted_at'):doc['accepted_at']=manifest['accepted_at']
         records.append(doc);return doc
+    capture=snapshot.get('source_capture')
+    captured={r['source_id']:r for r in capture['canonical']} if capture else {}
+    claim_pages={}
+    for claim in wiki.get('openwiki',{}).get('resolved_claims',[]):
+        claim_pages.setdefault(claim['page'],[]).append(claim)
     for source in wiki['sources']:
         k=key('source',source['filename']);native_ids[source['id']]='Record/'+k
-        doc=record(k,'source',snapshot['sources'][source['filename']].decode('utf-8'),source)
+        payload={**source,'original_provenance':captured[source['source_id']]} if source['source_id'] in captured else source
+        doc=record(k,'source',snapshot['sources'][source['filename']].decode('utf-8'),payload)
         doc['recorded_at'] = source['recorded_at']
         for field in ('source_time','valid_from','valid_to'):
             if source.get(field):doc[field]=source[field]
     for page in wiki['pages']:
         k=key('wiki',page['path']+page['filename']);native_ids[page['id']]='Record/'+k
-        record(k,'wiki',page['content'],page)
+        payload={**page,'native_claims':claim_pages.get(page['native_path'],[])} if 'native_path' in page else page
+        record(k,'wiki',page['content'],payload)
     wiki_pages={p['path']+p['filename']:native_ids[p['id']] for p in wiki['pages']}
     by_id={d['@id']:d for d in records}
     for edge in wiki['references']:

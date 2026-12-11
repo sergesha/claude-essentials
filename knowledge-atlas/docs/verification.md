@@ -219,10 +219,9 @@ contracts. Preserve required runtime, service and credential state according to
 [archives](archives.md) and [operations](operations.md). Do not assume that
 regenerating knowledge with an LLM reproduces an accepted historical version.
 
-## Native LLM Wiki quality evidence
+## Historical B0 LLM Wiki quality evidence
 
-The shared operational instruction delegates authoring to the pinned upstream
-Wiki guide and native tools. Per-task guidance is supported. Real maintenance
+This section describes the previous B0 baseline, not the experimental OpenWiki producer. The historical shared operational instruction delegates authoring to the pinned upstream Wiki guide and native tools. Per-task guidance is supported. Real maintenance
 used guide/read/search/edit/lint and reference-graph operations. It repaired
 three observed source attribution or interpretation issues in a large survey.
 A completed seven-page Wiki was subsequently reused exactly for downstream

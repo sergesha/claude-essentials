@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import asdict
 import json
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +11,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from .contracts import ActionRequest, ActionResult, AtlasError
+from .atomic import write_private
 from .runtime import validate_runtime, RuntimeMismatch
 
 
@@ -23,16 +25,21 @@ def run_native(context):
         raise AtlasError(error.code, str(error), 503) from error
     if context.request.action in ('publication.build', 'publication.rebuild'):
         claim_projection_database(context)
-    context.evidence.mkdir(parents=True, exist_ok=True)
+    context.evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
     payload = {'request':asdict(context.request), 'atlas_path':str(context.atlas_path),
                'evidence':str(context.evidence), 'configuration':context.configuration,
                'service_root':str(context.service.service_root),
                'runtime_root':str(identity.runtime_root), 'operation_id':context.operation_id,
                'vector_cache':str(context.service.service_root / 'vectors')}
+    manifest=json.loads((runtime.manifest or identity.runtime_root/'runtime.json').read_text())
+    producer_runtime=hashlib.sha256(json.dumps(manifest['openwiki_inventory'],sort_keys=True,
+                                    separators=(',',':')).encode('utf-8')).hexdigest()
     environment = {**os.environ, 'PYTHONPATH':str(Path(__file__).resolve().parent.parent),
-                   'KNOWLEDGE_ATLAS_WIKI_ROOT':str(identity.runtime_root/'wiki'),
+                   'KNOWLEDGE_ATLAS_OPENWIKI_RUNTIME_IDENTITY':producer_runtime,
+                   'PATH':str(identity.runtime_root/'native-tools/node/bin')+os.pathsep+os.environ.get('PATH',''),
+                   'KNOWLEDGE_ATLAS_OPENWIKI_ROOT':str(identity.runtime_root/'openwiki'),
                    'POC9_EXTRACT_BIN':str(identity.runtime_root/'extract/target/debug/poc9-extract')}
-    (context.evidence/'native-request.json').write_text(json.dumps(payload, ensure_ascii=False, indent=2))
+    write_private(context.evidence/'native-request.json',json.dumps(payload,ensure_ascii=False,indent=2))
     with (context.evidence/'native-result.json').open('w') as output, (context.evidence/'native-stderr.txt').open('w') as errors:
         completed = subprocess.run([str(identity.runtime_root/'python/bin/python'), '-m', 'knowledge_atlas.native_pipeline'],
             input=json.dumps(payload, ensure_ascii=False), text=True, stdout=output, stderr=errors,
@@ -94,7 +101,11 @@ def _native_store(service, request, payload):
 
 
 def execute_native(payload):
-    from .actions.sources import prepare_sources
+    from .core.source_pipeline import assemble_sources
+    from .core.source_intake import bind_capture_requests
+    from .core.connector_capture import capture_route
+    from .core.openwiki_stage import _native_dist
+    from .runtime import _assets
     from .core.git_store import git
     from .core.ingest import ingest
     from .core.model_config import ConfiguredModels
@@ -130,12 +141,26 @@ def execute_native(payload):
             context = ActionContext(service, request, store.base, evidence, payload['configuration'])
             _check_base(store, _binding(context, 'revise'))
             selected = data['candidate']
-            if not data.get('sources') and not data.get('remove_source_ids') and not data.get('instructions'):
+            if not data.get('sources') and not data.get('remove_source_ids') and not data.get('instructions') and not data.get('captures'):
                 raise AtlasError('invalid_request', 'revision requires instructions, sources or removals')
             if 'instructions' in data and (not isinstance(data['instructions'], str) or not data['instructions'].strip()):
                 raise AtlasError('invalid_request', 'instructions must be nonempty text')
         previous = store.read(selected)
-        prepared = prepare_sources(data.get('sources', []), data.get('remove_source_ids', []), previous.get('wiki', {}), evidence/'sources')
+        routes=payload['configuration'].get('connector_routes', {})
+        retained=previous.get('source_capture', {})
+        selections=bind_capture_requests(data.get('captures', []),routes,
+            project_id=request.atlas_id,content_commit=selected,
+            previous_checkpoints=retained.get('checkpoints', {}))
+        openwiki_root=os.environ.get('KNOWLEDGE_ATLAS_OPENWIKI_ROOT') or str(Path(payload['runtime_root'])/'openwiki')
+        batches=[]
+        if selections:
+            dist=_native_dist(openwiki_root)
+            for selection in selections:
+                batches.append(capture_route(selection,routes[selection.route_id],openwiki_dist=dist,
+                    workspace=evidence/'capture',previous_routes=retained.get('routes',()),
+                    driver=_assets()/'openwiki-capture.mjs'))
+        prepared=assemble_sources(previous,data.get('sources', []),data.get('remove_source_ids', []),batches,
+            project_id=request.atlas_id,selected=selected,recorded_at=recorded_at,evidence=evidence)
     elif request.action == 'type.decide':
         if any(not isinstance(data.get(key), str) or not data[key].strip()
                for key in ('candidate','decision_id','action','actor','reason')):
@@ -150,12 +175,12 @@ def execute_native(payload):
     models = ConfiguredModels(config=payload['configuration'].get('profiles'), evidence=evidence/'model-calls')
     if request.action == 'sources.submit' or revision:
         async def wiki_agent(wiki_request):
-            if revision and data.get('instructions'):
-                wiki_request = {**wiki_request, 'correction_instructions': data['instructions']}
             return await models.wiki(wiki_request)
-        execution = asyncio.run(ingest(store, evidence/'native', prepared['sources'], recorded_at=recorded_at,
+        execution = asyncio.run(ingest(store, evidence/'native', list(prepared.source_records), recorded_at=recorded_at,
             model=models, agent=wiki_agent, previous_commit=selected if request.expected_publication or revision or 'wiki' in previous else None,
-            remove_sources=prepared['remove_sources'], model_profile=models.effective_profile('open'),
+            remove_sources=prepared.removed_sources, source_set=prepared.source_set,
+            source_records=prepared.source_records,openwiki_root=openwiki_root,wiki_model_profile=models.effective_profile('wiki'),
+            correction_instructions=data.get('instructions') if revision else None,model_profile=models.effective_profile('open'),
             relation_model_profile=models.effective_profile('phrase')))
         candidate = execution['candidate']['commit']
         # Initial ingests also need a durable candidate reference.
@@ -169,7 +194,8 @@ def execute_native(payload):
             raise AtlasError('type_decision_unavailable', str(error), 422) from error
     snapshot = store.read(candidate)
     return ActionResult(data={'candidate':candidate, 'status':'pending_review',
-        'unresolved':[row for row in snapshot.get('relations',{}).get('relations',[]) if row['status']!='resolved']},
+        'unresolved':[row for row in snapshot.get('relations',{}).get('relations',[]) if row['status']!='resolved'],
+        **({'extraction_quality':snapshot['extraction']['native_claim_coverage']} if snapshot.get('extraction',{}).get('native_claim_coverage') else {})},
         publication=pubs.ready(), evidence=[str(evidence)], canonical_effects={'candidate':candidate})
 
 

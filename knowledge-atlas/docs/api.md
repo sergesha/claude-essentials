@@ -74,13 +74,20 @@ complete request, clearing, moving, repinning and rolling back children.
 }
 ```
 
-Supply UTF-8 text or Markdown as `content`; arbitrary executable commands and mutable source-file references are not part of the action. Source IDs are stable across updates and name changes. Different sources can have the same display name. Internally they receive safe unique filenames, with original names and IDs retained in provenance. Imported filename collisions fail explicitly.
+Supply UTF-8 text or Markdown as `content`, or an exact original as
+`{"source_id":"report","name":"report.pdf","media_type":"application/pdf","original_b64":"..."}`.
+The forms are mutually exclusive. For preconfigured capture routes the optional
+`captures` array selects `route_id` and optional `requested_revision` and
+`cursor`; these are also supported by native candidate and knowledge revisions.
+Arbitrary executable commands and mutable source-file references are not part
+of the action. See [connector capture](connector-capture.md) and
+[OpenWiki integration](openwiki-integration.md). Source IDs are stable across updates and name changes. Different sources can have the same display name. Internally they receive safe unique filenames, with original names and IDs retained in provenance. Imported filename collisions fail explicitly.
 
 Optional `source_time`, `valid_from` and `valid_to` retain supplied source metadata. Omitted metadata preserves the selected previous value; explicit null clears it. Recording time does not supply unknown source or validity time.
 
-Omitting a source preserves it. Explicit removal excludes the raw source from the fresh native workspace and asks the native Wiki agent to reconcile body text, summaries and frontmatter against remaining support. Native extraction and alignment then run against the resulting complete pages. Historical Git versions remain intact. A completed Wiki stage cannot be reused for an incompatible removal.
+Omitting a source preserves it. Connector absence is not a tombstone; partial/conflicting capture cannot advance the selected checkpoint. Unsupported originals are explicitly unadmitted. Explicit removal excludes the raw source from the fresh native workspace and asks the native Wiki agent to reconcile body text, summaries and frontmatter against remaining support. Native extraction and alignment then run against the resulting complete pages. Historical Git versions remain intact. A completed Wiki stage cannot be reused for an incompatible removal.
 
-The result identifies an immutable `candidate` with `status: pending_review`, unresolved assertions and retained attempt evidence. It does not accept knowledge or publish READY. Native Wiki edits and unchanged Utopia parsing/alignment retain their separate responsibilities. Exact extraction reuse and compatible page updates use PoC9's retained profile/native-binary/codec identities and complete-current-page statement-reference behavior.
+The result identifies an immutable `candidate` with `status: pending_review`, unresolved assertions and retained attempt evidence. It does not accept knowledge or publish READY. Candidate inspection retains the existing canonical text fields and exposes exact binary originals as digest-keyed `original_b64` objects, plus source lineage and Claim proofs. Native Wiki edits and unchanged Utopia parsing/alignment retain their separate responsibilities. Exact extraction reuse and compatible page updates use PoC9's retained profile/native-binary/codec identities and complete-current-page statement-reference behavior.
 
 ## Type decisions
 

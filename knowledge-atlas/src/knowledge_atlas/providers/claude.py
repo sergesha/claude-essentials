@@ -8,7 +8,7 @@ import subprocess
 
 from ..contracts import JsonObject, StageProfile
 from ..runtime import _assets
-from .. import wiki_mcp
+from .. import wiki_mcp, openwiki_mcp
 from .base import ProviderError
 from .config import prepare_request
 
@@ -27,6 +27,8 @@ class ClaudeProvider:
         if stage == 'wiki':
             adapter += (_assets() / 'wiki-instructions.txt').read_bytes()
             adapter += Path(wiki_mcp.__file__).read_bytes()
+            adapter += (_assets() / 'openwiki-instructions.txt').read_bytes()
+            adapter += Path(openwiki_mcp.__file__).read_bytes()
         execution = {'cli_version': version, 'adapter_sha256': hashlib.sha256(adapter).hexdigest()}
         expected = profile.identity.get('execution_identity')
         if expected is not None and expected != execution:
@@ -55,9 +57,12 @@ class ClaudeProvider:
         native_messages = prepared.get('messages')
         if stage == 'wiki':
             mcp['mcpServers']['wiki'] = {key: prepared['mcp'][key] for key in ('command', 'args', 'env') if key in prepared['mcp']}
-            command += ['--allowedTools', ','.join('mcp__wiki__' + name for name in wiki_mcp.WIKI_TOOLS)]
-            prompt = (_assets() / 'wiki-instructions.txt').read_text() + json.dumps(
-                {key: value for key, value in prepared.items() if key not in {'mcp', 'workspace'}}, ensure_ascii=False)
+            native = 'native_dist' in prepared
+            tools = openwiki_mcp.TOOLS if native else wiki_mcp.WIKI_TOOLS
+            guide = 'openwiki-instructions.txt' if native else 'wiki-instructions.txt'
+            command += ['--allowedTools', ','.join('mcp__wiki__' + name for name in tools)]
+            prompt = (_assets() / guide).read_text() + json.dumps(
+                openwiki_mcp.prompt_request(prepared) if native else {key: value for key, value in prepared.items() if key not in {'mcp', 'workspace', 'native_dist'}}, ensure_ascii=False)
             command += ['--json-schema', json.dumps({'type':'object','properties':
                 {'status':{'type':'string','enum':['completed','blocked']},'summary':{'type':'string'}},
                 'required':['status','summary'],'additionalProperties':False})]

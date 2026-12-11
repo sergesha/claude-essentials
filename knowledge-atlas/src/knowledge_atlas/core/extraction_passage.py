@@ -60,3 +60,45 @@ def extraction_passage(markdown):
                     continue
         result.append(line)
     return ''.join(result)
+
+OPENWIKI_PASSAGE_VERSION = 1
+
+
+def openwiki_passage(markdown):
+    """Remove only native operational generation/verification stamps.
+
+    Authoritative Markdown and Claim sidecars remain unchanged in Git. The
+    existing extraction_passage still handles navigation. Do not rewrite
+    assertions, title, description, source references, tags or other fields.
+    """
+    import yaml
+    from datetime import datetime
+    lines=markdown.splitlines(keepends=True)
+    if not lines or lines[0].strip()!='---':return markdown
+    close=next((i for i in range(1,len(lines)) if lines[i].strip()=='---'),None)
+    if close is None:return markdown
+    def stamp(row,*,generated):
+        if not isinstance(row,dict) or set(row)!={'by','at'}:return False
+        by=row['by'];at=row['at']
+        if not isinstance(by,str) or (by not in ('codex','claude') if generated else not by.startswith('openwiki/')):
+            return False
+        try:return datetime.fromisoformat(str(at).replace('Z','+00:00')).tzinfo is not None
+        except (ValueError,TypeError):return False
+    result=[lines[0]]
+    index=1
+    while index<close:
+        line=lines[index]
+        key=re.match(r'^(generated|verified):(?:[ \t]|$)',line.rstrip('\r\n'))
+        if key:
+            end=index+1
+            while end<close and (lines[end].startswith((' ','\t')) or not lines[end].strip()):end+=1
+            chunk=''.join(lines[index:end])
+            try:
+                value=yaml.safe_load(chunk)[key[1]]
+                valid=stamp(value,generated=True) if key[1]=='generated' else (
+                    isinstance(value,list) and bool(value) and all(stamp(row,generated=False) for row in value))
+            except (ValueError,TypeError,KeyError,yaml.YAMLError):
+                valid=False
+            if valid:index=end;continue
+        result.append(line);index+=1
+    return ''.join(result+lines[close:])

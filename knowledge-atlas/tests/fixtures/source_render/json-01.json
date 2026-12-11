@@ -1,0 +1,7 @@
+{
+  "title": "Routing",
+  "statements": [
+    "The East depot routes deliveries via gate G2.",
+    "Hazardous goods are excluded from this routing rule."
+  ]
+}

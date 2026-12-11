@@ -40,7 +40,7 @@ def feedback_action(context):
             from ..core.graph_stage import records_for
             if data['record_id'] not in {row['@id'] for row in records_for(store.read(content),content)}:
                 raise AtlasError('record_not_found','revision target is absent from selected current content',404)
-            if 'entries' in data and any(key in data for key in ('sources','remove_source_ids','instructions')):
+            if 'entries' in data and any(key in data for key in ('sources','remove_source_ids','instructions','captures')):
                 raise AtlasError('invalid_request','choose structured entries or native correction')
             if not isinstance(data.get('reason'),str) or not data['reason'].strip():
                 raise AtlasError('invalid_request','revision reason required')
@@ -51,7 +51,7 @@ def feedback_action(context):
             else:
                 if data.get('kind') not in ('human','synthetic'):
                     raise AtlasError('invalid_request','native correction requires explicit human/synthetic attribution')
-                if not data.get('sources') and not data.get('remove_source_ids') and not data.get('instructions'):
+                if not data.get('sources') and not data.get('remove_source_ids') and not data.get('instructions') and not data.get('captures'):
                     raise AtlasError('invalid_request','revision requires entries or a native source correction')
                 seed = propose_records(store,content,[],actor=data['actor'],method='Native knowledge correction',
                     reason=data['reason'],recorded_at=data['recorded_at'],base_publication=expected)

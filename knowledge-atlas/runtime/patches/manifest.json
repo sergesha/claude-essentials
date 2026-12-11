@@ -27,5 +27,10 @@
     "sha256": "68e7aa13cd1ee91fd2109a0d663c317bd399bf1f63391890a2f5860dd80546f8",
     "before_sha256": "48553cb33a4660f112a83e73097c4591ea5059864ac4235af3dc24e425cdab0f",
     "after_sha256": "4964d0c2f14238baa85c98626e73168a8a9f2b2bf527e931cc42b25015f1ea38"
+  },
+  "openwiki": {
+    "revision": "543c60f74e4b74a38447eac42f0c0fbd126f1182",
+    "patch": "openwiki-main-ws.patch",
+    "sha256": "ef18b966c8787c1d23c087cd48d12872085d59b42b6603c3bb2bdd5d247e799c"
   }
 }

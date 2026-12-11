@@ -16,13 +16,18 @@ def main():
     args = parser.parse_args()
     request = json.load(sys.stdin)
     workspace = Path(request['workspace']).resolve()
-    artifacts = workspace/'.llmwiki'/'poc9'
+    native = 'native_dist' in request
+    artifacts = workspace/'agent-evidence' if native else workspace/'.llmwiki'/'poc9'
     artifacts.mkdir(parents=True, exist_ok=True)
     schema = {'type':'object', 'properties':{'status':{'type':'string', 'enum':['completed','blocked']},
         'summary':{'type':'string'}}, 'required':['status','summary'], 'additionalProperties':False}
     schema_path = artifacts/'codex-output-schema.json'
     schema_path.write_text(json.dumps(schema, indent=2))
     tools = ['guide', 'search', 'read', 'create', 'edit', 'append', 'lint']
+    if native:
+        from knowledge_atlas.openwiki_mcp import TOOLS, prompt_request
+        tools = list(TOOLS)
+    guide = 'openwiki-instructions.txt' if native else 'wiki-instructions.txt'
     with tempfile.TemporaryDirectory(prefix='poc9-wiki-agent-') as temp:
         command = [os.environ.get('KNOWLEDGE_ATLAS_CODEX', 'codex'), '--no-daemon', '--ask-for-approval', 'never', 'exec',
             '--ignore-user-config', '--ephemeral', '--skip-git-repo-check',
@@ -48,8 +53,9 @@ def main():
         for key, value in config.items():
             command += ['-c', key+'='+json.dumps(value, ensure_ascii=False)]
         command += ['--model', args.model, '--json', '--output-schema', str(schema_path), '--cd', temp, '-']
-        prompt = (Path(__file__).with_name('wiki-instructions.txt').read_text()
-                  + json.dumps({k:v for k,v in request.items() if k not in {'mcp','workspace'}}, ensure_ascii=False))
+        prompt_payload=prompt_request(request) if native else {k:v for k,v in request.items() if k not in {'mcp','workspace','native_dist'}}
+        prompt = (Path(__file__).with_name(guide).read_text()
+                  + json.dumps(prompt_payload, ensure_ascii=False))
         (artifacts/'codex-prompt.txt').write_text(prompt)
         (artifacts/'codex-command.json').write_text(json.dumps(command, indent=2))
         # Write the trace directly, retaining partial output on interruption/failure.

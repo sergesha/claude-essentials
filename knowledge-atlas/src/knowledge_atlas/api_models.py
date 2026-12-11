@@ -1,6 +1,8 @@
 """One typed model catalogue for HTTP validation, MCP schemas and Python calls."""
+import base64
+import binascii
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, TypeAdapter, field_validator
 from .contracts import ActionRequest, ActionResult, OperationRecord, AtlasError
 
 
@@ -21,8 +23,53 @@ class Source(Payload):
     valid_to: str | None = None
 
 
+class OriginalSource(Payload):
+    source_id: str
+    name: str
+    media_type: str
+    original_b64: str
+    source_time: str | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
+
+    @field_validator('media_type')
+    @classmethod
+    def media_nonempty(cls, value):
+        if not value.strip() or '/' not in value:
+            raise ValueError('original source requires a media type')
+        return value
+
+    @field_validator('original_b64')
+    @classmethod
+    def valid_original(cls, value):
+        try:
+            raw = base64.b64decode(value, validate=True)
+        except (ValueError, binascii.Error) as error:
+            raise ValueError('original_b64 must be valid base64') from error
+        if not raw or base64.b64encode(raw).decode('ascii') != value:
+            raise ValueError('original_b64 must encode nonempty bytes canonically')
+        return value
+
+
+class CaptureSelection(Payload):
+    route_id: str
+    requested_revision: str | None = None
+    cursor: str | None = None
+
+    @field_validator('route_id')
+    @classmethod
+    def route_nonempty(cls, value):
+        if not value.strip() or value != value.strip():
+            raise ValueError('configured route identity required')
+        return value
+
+
+SourceInput = Source | OriginalSource
+
+
 class Sources(Payload):
-    sources: list[Source] = []
+    sources: list[SourceInput] = []
+    captures: list[CaptureSelection] = []
     remove_source_ids: list[str] = []
     recorded_at: str
 
@@ -56,7 +103,8 @@ class Revision(Candidate):
     decided_at: str
     entries: list[dict[str,Any]] | None = None
     instructions: str | None = None
-    sources: list[Source] = []
+    captures: list[CaptureSelection] = []
+    sources: list[SourceInput] = []
     remove_source_ids: list[str] = []
 
 
@@ -116,7 +164,8 @@ class KnowledgeRevision(Payload):
     kind: Literal['human','synthetic'] | None = None
     entries: list[dict[str,Any]] | None = None
     instructions: str | None = None
-    sources: list[Source] = []
+    captures: list[CaptureSelection] = []
+    sources: list[SourceInput] = []
     remove_source_ids: list[str] = []
 
 

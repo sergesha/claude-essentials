@@ -114,7 +114,7 @@ def prepared_identity_fixture(tmp_path, monkeypatch):
     profile = {'profile_id': 'fixture-profile'}
     for path in (assets / 'embedding-profile.json', root / 'embedding-profile.json'):
         path.write_text(json.dumps(profile))
-    components = {name: 'a' * 40 for name in ('wiki_llm', 'utopia_extract', 'terminusdb', 'vectorlink')}
+    components = {name: 'a' * 40 for name in ('openwiki', 'utopia_extract', 'terminusdb', 'vectorlink')}
     (assets / 'components.json').write_text(json.dumps({name: {'revision': value} for name, value in components.items()}))
     suffix = '.dylib' if platform_target() == 'macos-arm64' else '.so'
     (assets / 'patches').mkdir()
@@ -122,11 +122,15 @@ def prepared_identity_fixture(tmp_path, monkeypatch):
     files = {runtime.SWI_BROWSER: b'patched browser', 'model/tokenizer.json': b'model fixture', 'terminusdb/terminusdb': b'entrypoint',
              'native-tools/swipl/bin/swipl': b'swipl', 'extract/target/debug/poc9-extract': b'extractor',
              'terminusdb/src/rust/librust' + suffix: b'patched library',
-             'wiki/mcp/local_server.py': b'wiki fixture', 'wiki/mcp/vaultfs/sqlite.py': b'vault fixture',
+             'openwiki/dist/cli/cli.js': b'wiki fixture', 'openwiki/dist/connectors/registry.js': b'connector fixture',
+             'openwiki/pnpm-lock.yaml': b'lock fixture', 'native-tools/node/bin/node': b'node fixture',
              'chunking.py': b'formatter fixture'}
     for name, content in files.items():
         path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(content)
+    (root/'openwiki/node_modules').mkdir()
+    (root/'openwiki/node_modules/fixture.js').write_text('dependency fixture')
     manifest = {'schema_version': 1, 'platform': platform_target(), 'components': components,
+                'openwiki_inventory':runtime._openwiki_inventory(root),
                 'artifacts': {name: digest(value) for name, value in files.items()}}
     (root / 'runtime.json').write_text(json.dumps(manifest))
     monkeypatch.setattr(runtime, '_assets', lambda: assets)
@@ -144,10 +148,10 @@ def test_replaced_native_library_cannot_validate(prepared_identity_fixture):
 
 def test_removed_wiki_cannot_validate(prepared_identity_fixture):
     root, _ = prepared_identity_fixture
-    (root / 'wiki/mcp/local_server.py').unlink()
+    (root / 'openwiki/dist/cli/cli.js').unlink()
     with pytest.raises(RuntimeMismatch) as error:
         validate_runtime(RuntimeConfig(root))
-    assert error.value.component == 'wiki/mcp/local_server.py'
+    assert error.value.component == 'openwiki/dist/cli/cli.js'
     assert error.value.code == 'missing_component'
 
 
@@ -184,7 +188,7 @@ def test_component_labels_without_source_identity_do_not_validate(prepared_ident
     install_python_transport_fixture(root)
     with pytest.raises(RuntimeMismatch) as error:
         validate_runtime(RuntimeConfig(root))
-    assert error.value.component == 'wiki_llm'
+    assert error.value.component == 'openwiki'
     assert error.value.code == 'missing_component'
 
 
@@ -219,3 +223,39 @@ def test_self_recorded_old_swi_browser_rejected(prepared_identity_fixture):
     with pytest.raises(RuntimeMismatch) as error:
         validate_runtime(RuntimeConfig(root))
     assert error.value.component == runtime.SWI_BROWSER
+
+
+def test_native_python_hash_lock_matches_project_and_model_pins():
+    import tomllib
+    from packaging.requirements import Requirement
+    from knowledge_atlas.runtime import _assets
+    assets=_assets()
+    lock=assets/'python-requirements.lock'
+    requirements={}
+    for line in lock.read_text().splitlines():
+        if not line.strip() or line.lstrip().startswith(('#','--hash')):
+            continue
+        req=Requirement(line.strip().removesuffix('\\').strip())
+        requirements[req.name.lower()]=str(req.specifier)
+    expected={}
+    for line in (assets/'python-requirements.in').read_text().splitlines():
+        if line.strip() and not line.startswith('#'):
+            req=Requirement(line)
+            expected[req.name.lower()]=str(req.specifier)
+    assert requirements==expected
+    package=Path(__file__).resolve().parents[1]
+    uv=tomllib.loads((package/'uv.lock').read_text())
+    versions={p['name']:p['version'] for p in uv['package']}
+    for name, version in requirements.items():
+        if name in versions:assert version=='=='+versions[name]
+    model=json.loads((assets/'gemma-runtime-artifacts.json').read_text())
+    for name,version in model['runtime'].items():
+        assert requirements[name]=='=='+version
+    current=None;hashed=set()
+    for line in lock.read_text().splitlines():
+        if line.strip().startswith('--hash=sha256:'):
+            assert current is not None
+            hashed.add(current)
+        elif line and not line[0].isspace() and not line.startswith('#'):
+            current=Requirement(line.strip().removesuffix('\\').strip()).name.lower()
+    assert hashed==requirements.keys()

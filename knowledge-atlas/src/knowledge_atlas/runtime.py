@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -73,8 +74,9 @@ SWI_BROWSER = 'native-tools/swipl/lib/swipl/library/www_browser.pl'
 def _required_artifacts(target: str) -> tuple[str, ...]:
     suffix = '.dylib' if target == 'macos-arm64' else '.so'
     return ('terminusdb/terminusdb', 'native-tools/swipl/bin/swipl', 'extract/target/debug/poc9-extract',
-            'terminusdb/src/rust/librust' + suffix, 'wiki/mcp/local_server.py',
-            'wiki/mcp/vaultfs/sqlite.py', 'chunking.py', SWI_BROWSER)
+            'terminusdb/src/rust/librust' + suffix, 'openwiki/dist/cli/cli.js',
+            'openwiki/dist/connectors/registry.js', 'openwiki/pnpm-lock.yaml',
+            'native-tools/node/bin/node', 'chunking.py', SWI_BROWSER)
 
 
 def _python_packages(root: Path) -> dict[str, str]:
@@ -83,7 +85,7 @@ def _python_packages(root: Path) -> dict[str, str]:
         raise RuntimeMismatch('python/bin/python', 'missing_component', str(executable))
     script = 'import importlib.metadata as m,json; print(json.dumps({d.metadata["Name"].lower().replace("_","-"):d.version for d in m.distributions()}))'
     try:
-        result = subprocess.run([str(executable), '-c', script], capture_output=True, text=True, timeout=30, check=True)
+        result = subprocess.run([str(executable), '-I', '-c', script], capture_output=True, text=True, timeout=30, check=True)
         return json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise RuntimeMismatch('python', 'artifact_mismatch', 'cannot inspect native Python environment') from exc
@@ -124,7 +126,7 @@ def _validate_runtime(config: RuntimeConfig, *, check_model: bool) -> RuntimeIde
         raise RuntimeMismatch('embedding profile', 'artifact_mismatch', 'qualified profile required')
     pins = _json(_assets() / 'components.json', 'pinned components')
     components = manifest.get('components', {})
-    for name in ('wiki_llm', 'utopia_extract', 'terminusdb', 'vectorlink'):
+    for name in ('openwiki', 'utopia_extract', 'terminusdb', 'vectorlink'):
         if components.get(name) != pins[name]['revision']:
             raise RuntimeMismatch(name, 'artifact_mismatch', 'pinned source revision required')
     required = _required_artifacts(target)
@@ -137,15 +139,27 @@ def _validate_runtime(config: RuntimeConfig, *, check_model: bool) -> RuntimeIde
             raise RuntimeMismatch(name, 'missing_component', 'build artifact identity missing')
         _check_hash(root / name, digest, name)
     packages = _python_packages(root)
+    reqs = _assets()/'python-requirements.lock'
+    if reqs.is_file():
+        from packaging.requirements import Requirement
+        for line in reqs.read_text().splitlines():
+            if not line.strip() or line.lstrip().startswith(('#','--hash')):continue
+            req=Requirement(line.strip().removesuffix('\\').strip())
+            if (req.marker is None or req.marker.evaluate()) and not req.specifier.contains(packages.get(req.name.lower().replace('_','-'),'0')):
+                raise RuntimeMismatch(req.name,'artifact_mismatch','qualified application dependency version required')
     for name, version in artifacts['runtime'].items():
         if packages.get(name) != version:
             raise RuntimeMismatch(name, 'artifact_mismatch', 'qualified Python dependency version required')
     if packages != manifest.get('python_packages'):
         raise RuntimeMismatch('python', 'artifact_mismatch', 'installed dependencies changed after preparation')
-    for name, directory in (('wiki_llm', 'wiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')):
+    for name, directory in (('openwiki', 'openwiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')):
         observed = _source_inventory(root, name, directory)
         if observed['revision'] != pins[name]['revision'] or observed != manifest.get('sources', {}).get(name):
             raise RuntimeMismatch(name, 'artifact_mismatch', 'pinned source or prepared patch contents changed')
+    if 'lock_sha256' in pins['openwiki']:
+        _check_hash(root/'openwiki/pnpm-lock.yaml',pins['openwiki']['lock_sha256'],'openwiki lock')
+    if _openwiki_inventory(root) != manifest.get('openwiki_inventory'):
+        raise RuntimeMismatch('openwiki','artifact_mismatch','native dist or production dependency closure changed')
     return RuntimeIdentity(root, target, components, profile['profile_id'])
 
 
@@ -182,6 +196,75 @@ def acquire_model(root: Path, *, partial: Path | None = None):
             _acquire(url, path, digest, partial=partial)
 
 
+def _openwiki_inventory(root: Path) -> dict:
+    """Identity of the full distribution and installed production closure."""
+    tree=root/'openwiki'
+    result={}
+    for prefix in ('dist','node_modules'):
+        base=tree/prefix
+        if not base.is_dir():
+            raise RuntimeMismatch('openwiki','missing_component',str(base))
+        for directory,dirs,files in os.walk(base,followlinks=False):
+            for name in sorted(dirs+files):
+                path=Path(directory)/name
+                relative=path.relative_to(tree).as_posix()
+                if path.is_symlink():
+                    if not path.resolve().is_relative_to(tree.resolve()) or not path.exists():
+                        raise RuntimeMismatch('openwiki','artifact_mismatch','dependency symlink escapes or is broken: '+relative)
+                    result[relative]='link:'+os.readlink(path)
+                elif path.is_file():
+                    result[relative]=_hash(path)
+    return result
+
+
+def _prepare_openwiki(root, pin, target, run, environment):
+    """Acquire an exact Node and pnpm, apply the frozen production lock."""
+    import tarfile
+    node_version=pin['node_version']
+    archive_platform, checksum=pin['node_archives'][target]
+    basename=f'node-v{node_version}-{archive_platform}'
+    archive=root/'downloads'/(basename+'.tar.xz')
+    _acquire(f'https://nodejs.org/dist/v{node_version}/{archive.name}',archive,checksum)
+    tools=root/'native-tools'
+    tools.mkdir(exist_ok=True)
+    with tarfile.open(archive) as bundle:
+        bundle.extractall(tools,filter='data')
+    (tools/basename).rename(tools/'node')
+    node=tools/'node/bin/node'
+    environment['PATH']=str(node.parent)+os.pathsep+environment.get('PATH','')
+    pnpm_archive=root/'downloads'/f"pnpm-{pin['pnpm_version']}.tgz"
+    _acquire(f"https://registry.npmjs.org/pnpm/-/{pnpm_archive.name}",pnpm_archive,pin['pnpm_sha256'])
+    pnpm=tools/'pnpm'
+    pnpm.mkdir()
+    with tarfile.open(pnpm_archive) as bundle:
+        bundle.extractall(pnpm,filter='data')
+    pnpm_cli=pnpm/'package/bin/pnpm.mjs'
+    (node.parent/'pnpm').symlink_to(os.path.relpath(pnpm_cli,node.parent))
+    wiki=root/'openwiki'
+    _check_hash(wiki/'pnpm-lock.yaml',pin['lock_sha256'],'openwiki patched lock')
+    store=root/'openwiki-build-store'
+    install=[node,pnpm_cli,'install','--frozen-lockfile','--ignore-scripts','--store-dir',store]
+    run('openwiki',install,wiki)
+    run('openwiki',[node,pnpm_cli,'run','build'],wiki)
+    shutil.rmtree(wiki/'node_modules')
+    run('openwiki',install+['--prod'],wiki)
+    _check_hash(wiki/'pnpm-lock.yaml',pin['lock_sha256'],'openwiki production lock')
+    run('openwiki',[node,pnpm_cli,'audit','--prod','--json'],wiki)
+    shutil.rmtree(store)
+    # Exact source tree, dist, production dependencies and Node notices remain.
+    # pnpm is only used at build time.
+    (node.parent/'pnpm').unlink()
+    shutil.rmtree(pnpm)
+    # The candidate needs Node itself, not the bundled npm distribution or
+    # development headers. Keep the official notices with the binary.
+    node_root=tools/'node'
+    for entry in node_root.iterdir():
+        if entry.name in ('bin','LICENSE','README.md','CHANGELOG.md'):continue
+        if entry.is_dir() and not entry.is_symlink():shutil.rmtree(entry)
+        else:entry.unlink()
+    for entry in node.parent.iterdir():
+        if entry!=node:entry.unlink()
+
 def prepare_runtime(config: RuntimeConfig) -> RuntimeIdentity:
     """Acquire pinned sources in a fresh external tree and retain failed build logs."""
     return _build_runtime(config)
@@ -212,12 +295,13 @@ def _build_runtime(config: RuntimeConfig, *, image_revision: str | None = None) 
     log = root / 'prepare.log'
 
     def run(component, argv, cwd=root):
-        with log.open('a', encoding='utf-8') as output:
+        component_log=root/'openwiki-prepare.log' if component=='openwiki' else log
+        with component_log.open('a', encoding='utf-8') as output:
             output.write(json.dumps({'component': component, 'argv': list(map(str, argv))}) + '\n')
             output.flush()
             result = subprocess.run(list(map(str, argv)), cwd=cwd, env=environment, stdout=output, stderr=subprocess.STDOUT)
         if result.returncode:
-            raise RuntimeMismatch(component, 'build_failed', f'exit {result.returncode}; retained log: {log}')
+            raise RuntimeMismatch(component, 'build_failed', f'exit {result.returncode}; retained log: {component_log}')
 
     def clone(name, url, revision, destination):
         if image_revision:
@@ -233,7 +317,7 @@ def _build_runtime(config: RuntimeConfig, *, image_revision: str | None = None) 
 
     def apply_patch(name, patch, directory):
         run(name, [tools['git'], 'apply', patch], directory)
-        if image_revision:
+        if image_revision and name != 'openwiki':
             for line in patch.read_text().splitlines():
                 if line.startswith('+++ b/'):
                     path = directory / line.removeprefix('+++ b/')
@@ -241,13 +325,14 @@ def _build_runtime(config: RuntimeConfig, *, image_revision: str | None = None) 
                     with path.open('a') as modified:
                         modified.write(f'\n{comment} Modified by Knowledge Atlas; see runtime/patches/{patch.name}.\n')
 
-    for name, directory in (('wiki_llm', 'wiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')):
+    for name, directory in (('openwiki', 'openwiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')):
         clone(name, pins[name]['repository'], pins[name]['revision'], root / directory)
-    for name, directory in (('wiki_llm', 'wiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')):
+    for name, directory in (('openwiki', 'openwiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')):
         patch = assets / 'patches' / patches[name]['patch']
         _check_hash(patch, patches[name]['sha256'], name + ' patch')
         apply_patch(name, patch, root / directory)
 
+    _prepare_openwiki(root,pins['openwiki'],target,run,environment)
     swi_archive = root / 'downloads/swipl-10.0.2.tar.gz'
     _acquire('https://www.swi-prolog.org/download/stable/src/swipl-10.0.2.tar.gz', swi_archive,
             'e42cc098f7b8a6051c4f79a99b55162d467098aba60f69649bdc7583f0734b57')
@@ -311,16 +396,16 @@ def _build_runtime(config: RuntimeConfig, *, image_revision: str | None = None) 
     shutil.copy2(assets / 'chunking.py', root / 'chunking.py')
     run('python', ['uv', 'venv', '--python', '3.12.16', root / 'python'])
     python = root / 'python/bin/python'
-    run('python', ['uv', 'pip', 'install', '--python', python,
-        '-r', root / 'wiki/mcp/requirements.lock',
-        *[f'{name}=={version}' for name, version in model['runtime'].items()]])
+    run('python', ['uv', 'pip', 'install', '--python', python, '--require-hashes',
+        '-r', assets / 'python-requirements.lock'])
     required = _required_artifacts(target)
     toolchains = {name: subprocess.check_output([path, '--version'], text=True, stderr=subprocess.STDOUT).splitlines()[0]
                   for name, path in tools.items()}
     manifest = {'schema_version': 1, 'platform': target,
-                'components': {name: pins[name]['revision'] for name in ('wiki_llm', 'utopia_extract', 'terminusdb', 'vectorlink')},
+                'components': {name: pins[name]['revision'] for name in ('openwiki', 'utopia_extract', 'terminusdb', 'vectorlink')},
                 'sources': {name: _source_inventory(root, name, directory)
-                            for name, directory in (('wiki_llm', 'wiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink'))},
+                            for name, directory in (('openwiki', 'openwiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink'))},
+                'openwiki_inventory': _openwiki_inventory(root),
                 'toolchains': toolchains, 'python_packages': _python_packages(root), 'artifacts': {name: _hash(root / name) for name in required}}
     if image_revision:
         from . import __version__

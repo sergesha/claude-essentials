@@ -136,6 +136,7 @@ def build():
     materials = Path('/opt/atlas-distribution')
     materials.mkdir()
     shutil.copy2(root / 'downloads/swipl-10.0.2.tar.gz', materials)
+    shutil.copy2(root / 'openwiki-prepare.log', materials / 'openwiki-prepare.log')
     cargo = root / 'cargo-home'
     collect_cargo_materials(cargo, materials, root / 'prepare.log')
     record_native_outputs(root, materials)

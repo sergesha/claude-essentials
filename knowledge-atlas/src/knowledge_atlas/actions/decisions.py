@@ -206,6 +206,8 @@ def revise_candidate(context):
     _check_base(store,binding)
     data=context.request.payload
     if 'entries' in data:
+        if any(data.get(key) for key in ('sources','remove_source_ids','instructions','captures')):
+            raise AtlasError('invalid_request','choose structured entries or native correction')
         if not isinstance(data['entries'],list): raise AtlasError('invalid_request','entries must be an array')
         revised=propose_records(store,binding['candidate'],data['entries'],actor=binding['actor'],
             method='Explicit candidate revision',reason=binding['reason'],recorded_at=binding['decided_at'],
@@ -218,7 +220,14 @@ def revise_candidate(context):
 
 def _json_snapshot(value):
     if isinstance(value, bytes): return value.decode('utf-8')
-    if isinstance(value, dict): return {key: _json_snapshot(item) for key, item in value.items()}
+    if isinstance(value, dict):
+        import base64
+        result={}
+        for key,item in value.items():
+            if key=='originals' and isinstance(item,dict) and all(isinstance(raw,bytes) for raw in item.values()):
+                result[key]={sha:{'original_b64':base64.b64encode(raw).decode('ascii')} for sha,raw in item.items()}
+            else:result[key]=_json_snapshot(item)
+        return result
     if isinstance(value, list): return [_json_snapshot(item) for item in value]
     return value
 
