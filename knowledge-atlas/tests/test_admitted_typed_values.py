@@ -131,6 +131,9 @@ def test_generic_attribute_is_enriched_only_through_native_review_and_alignment(
             assert 'generic has_property' in request['messages'][0]['content']
             assert '- has_property ·' not in request['messages'][1]['content']
             assert 'q0: '+TYPED_QUERY_QUESTION in request['messages'][1]['content']
+            from knowledge_atlas.core.typed_values import DECLARED_UNIT_GUIDANCE
+            assert DECLARED_UNIT_GUIDANCE in request['messages'][0]['content']
+            assert 'not a unit and scale in separate clauses' in request['messages'][0]['content']
             reply=proposal_model(request)
             reply['p'][0]['q']=[0]
             return reply

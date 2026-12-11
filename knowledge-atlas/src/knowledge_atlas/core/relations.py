@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import subprocess
+from .typed_values import DECLARED_UNIT_GUIDANCE
 
 # Distinctions are semantic, not subject-domain or wording variants.
 _CORE = [
@@ -98,7 +99,11 @@ TYPED_PROPOSAL_GUIDANCE = (
     "Atlas is evaluating native typed ontology improvements. A generic has_property binding is a valid raw fallback, not a typed property, and is deliberately not an eligible candidate in this optional specific-type request. "
     "For supplied literal-valued signatures, propose a distinct number/date/text attribute with actual datatype, precise bearer and declared unit/scale in its definition only when the quotes support it and no existing specific type suffices. "
     "Do not invent a class, unit, currency, participant, time precision or numerical meaning for an identifier/title. Do not propose another generic attribute. Use the native proposal format; reuse only adequate existing specific types, otherwise return no proposal and retain the original raw observation. "
-    "A proposal is only a request for independent admission and native realignment; it is not knowledge acceptance."
+    "A proposal is only a request for independent admission and native realignment; it is not knowledge acceptance. "
+    "For a numerical property intended for comparison, name an explicit canonical unit and scale in the property definition itself, supported by the actual quoted values, so an independent reviewer can return that exact unit text. "
+    "Wording such as 'in the currency/unit and scale stated in the evidence' does not declare a unit. Use no unit only for genuinely unitless values; if no evidence-compatible unit and scale can be declared, retain the raw observation. Do not invent conversions or mix currencies. "
+    "Keep time, audit, conditions and uncertainty in the retained assertion. Do not create separate properties for otherwise comparable values solely because one assertion has an additional qualifier; a distinct property requires a distinct predicate meaning. "
+    + DECLARED_UNIT_GUIDANCE
 )
 
 # A real capability of the approved Atlas typed search/query contract, not

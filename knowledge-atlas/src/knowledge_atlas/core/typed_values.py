@@ -28,6 +28,16 @@ _UNITS = {
     'eur':'EUR', 'euro':'EUR', 'euros':'EUR', 'gbp':'GBP',
     'cny':'CNY', 'jpy':'JPY', '%':'%', 'percent':'%',
 }
+# Share the canonical lexical contract with the proposal prompt. A known token
+# is only eligible when the quote actually establishes compatible units.
+DECLARED_UNIT_GUIDANCE = (
+    "Write one contiguous canonical unit phrase in the definition using one of: "
+    + ", ".join(sorted(set(_UNITS.values())))
+    + "; optionally followed by one scale word (" + ", ".join(_MAGNITUDES)
+    + "). For example, the syntax is 'UNIT billion', not a unit and scale in separate clauses. "
+    "Use a listed unit only when the source establishes it and the definition can preserve meaning; "
+    "unknown/incompatible units remain raw. The reviewer must return the exact declared phrase."
+)
 _SYMBOLS = {'$': 'USD', '€': 'EUR', '£': 'GBP'}
 _NUMBER = re.compile(
     r'(?:(?P<approx>about|approximately|approx\.?)[ \t]+)?'
