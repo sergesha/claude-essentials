@@ -46,7 +46,7 @@ fn native(mode: &str, input: &serde_json::Value) -> Result<serde_json::Value, St
         "proposal_prepare"=> {
             let signatures:Vec<_>=items.iter().map(|i|oa::OpenSignature{id:i.id,phrase:i.phrase,subject_class:None,object_class:None,object_is_value:i.object_is_value,statement_count:1,examples:i.examples,quotes:i.quotes}).collect();
             let glossary=oa::Glossary{classes:vec![],others:vec![],properties:catalog.iter().zip(&descriptions).map(|(c,d)|(c["id"].as_str().unwrap(),c["id"].as_str().unwrap(),c["kind"].as_str().unwrap_or("relation"),vec![],vec![],d.as_str())).collect()};
-            Ok(serde_json::to_value(oa::build_proposal_messages(&signatures,&[],&glossary,&[])).unwrap())
+            Ok(serde_json::to_value(oa::build_proposal_messages(&signatures,&[],&glossary,&[],"en")).unwrap())
         },
         "proposal_parse"=> {
             let ids=items.iter().map(|i|i.id).collect();
