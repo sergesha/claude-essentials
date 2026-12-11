@@ -3,8 +3,8 @@ FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca
 ENV DEBIAN_FRONTEND=noninteractive UV_PYTHON_INSTALL_DIR=/opt/uv/python
 RUN printf '%s\n' 'path-exclude=/usr/share/man/*' 'path-exclude=/usr/share/info/*' \
         > /etc/dpkg/dpkg.cfg.d/99knowledge-atlas-runtime && \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
-    libarchive13t64 libedit2 libgmp10 libicu74 libpcre2-8-0 libreadline8t64 libssl3t64 \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates git libc6 libc-bin \
+    libarchive13t64 libatomic1 libedit2 libgmp10 libicu74 libpcre2-8-0 libreadline8t64 libssl3t64 \
     libunwind8 libuuid1 libyaml-0-2 zlib1g && rm -rf /var/lib/apt/lists/*
 
 FROM system AS builder
@@ -42,7 +42,7 @@ COPY --from=builder /opt/atlas-distribution /usr/share/doc/knowledge-atlas
 RUN ln -s /opt/knowledge-atlas/.venv/bin/python /usr/bin/python3 && \
     dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' > /usr/share/doc/knowledge-atlas/debian-packages.tsv && \
     install -d -m 0700 -o ubuntu -g ubuntu /auth /runtime /data && \
-    for repo in wiki terminusdb vectorlink; do git config --system --add safe.directory "/opt/atlas-seed/$repo"; done
+    for repo in openwiki terminusdb vectorlink; do git config --system --add safe.directory "/opt/atlas-seed/$repo"; done
 ARG ATLAS_REVISION
 ARG ATLAS_VERSION
 LABEL org.opencontainers.image.source="https://github.com/sergesha/claude-essentials" \
@@ -50,12 +50,13 @@ LABEL org.opencontainers.image.source="https://github.com/sergesha/claude-essent
       org.opencontainers.image.version="$ATLAS_VERSION"
 ENV HOME=/auth PYTHONPATH=/opt/knowledge-atlas/src KNOWLEDGE_ATLAS_CONFIG=/data/service-config.json \
     DISABLE_AUTOUPDATER=1 \
-    PATH="/runtime/providers/codex/node_modules/.bin:/runtime/providers/claude/node_modules/.bin:${PATH}"
+    PATH="/opt/atlas-seed/native-tools/node/bin:/runtime/providers/codex/node_modules/.bin:/runtime/providers/claude/node_modules/.bin:${PATH}"
 USER ubuntu
 RUN --mount=type=tmpfs,target=/tmp smoke_home="$(mktemp -d)" && \
     export HOME="$smoke_home" XDG_CACHE_HOME="$smoke_home/.cache" && \
     .venv/bin/python -c "from pathlib import Path; from knowledge_atlas.runtime import _validate_runtime,RuntimeConfig; _validate_runtime(RuntimeConfig(Path('/opt/atlas-seed')), check_model=False)" && \
-    /opt/atlas-seed/python/bin/python -c "import onnxruntime, tokenizers, numpy" && \
+    /opt/atlas-seed/python/bin/python -c "import onnxruntime, tokenizers, numpy, pypdf, docx, openpyxl" && \
+    /opt/atlas-seed/native-tools/node/bin/node --version && \
     /opt/atlas-seed/native-tools/swipl/bin/swipl --version && \
     echo '{"filename":"fixture.md","text":"Image build check"}' | /opt/atlas-seed/extract/target/debug/poc9-extract prepare >/dev/null && test ! -e /opt/atlas-seed/model && \
     python3 -c "import os; assert not os.listdir('/auth'), 'image auth directory must be empty'"

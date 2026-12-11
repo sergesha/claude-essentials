@@ -16,6 +16,13 @@ publication-bound questions and explicit clarification review. Docker is the
 recommended qualified ARM64 deployment; native remains supported. Viewer-specific
 verification is recorded separately from the established backend qualification.
 
+**Experimental OpenWiki branch (W1 + W4):** native Code Brain now authors
+review candidates from exact UTF-8/original documents and configured raw Git/MCP
+capture. Utopia extraction and Atlas review/publication remain unchanged. See
+[OpenWiki integration](docs/openwiki-integration.md) for source maps,
+Claim evidence and recovery. This branch is not a qualified image or released
+update; the preceding release descriptions are historical.
+
 Start with [installation](docs/installation.md), then [provider configuration](docs/providers.md)
 and [API usage](docs/api.md). See [operations and review](docs/operations.md),
 [package composition](docs/composition.md), [archives](docs/archives.md) and

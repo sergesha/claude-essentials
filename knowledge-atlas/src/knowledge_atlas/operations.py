@@ -16,6 +16,7 @@ import uuid
 
 from .contracts import ActionRequest, ActionResult, AtlasError, OperationRecord, ServiceContext, require_canonical_uuid
 from .locks import is_locked
+from .atomic import write_private
 from .project_registry import graph_endpoint, project_database, project_configuration, project_id, register_project, resolve_project
 
 
@@ -427,12 +428,12 @@ def submit(context: ServiceContext, request: ActionRequest) -> OperationRecord:
 def _persist_submission(context, request, request_json, digest, path, configuration):
     identifier = str(uuid.uuid4())
     evidence = context.service_root / 'attempts' / identifier / '1'
-    evidence.mkdir(parents=True, exist_ok=False)
+    evidence.mkdir(parents=True, exist_ok=False, mode=0o700)
     committed = False
     try:
         if request.action == 'archive.restore':
             _stage_archive(context, request, evidence)
-        (evidence / 'input.json').write_text(encoded({'request':json.loads(request_json), **json.loads(configuration)}))
+        write_private(evidence/'input.json', encoded({'request':json.loads(request_json), **json.loads(configuration)}))
         with database(context) as db:
             db.execute('BEGIN IMMEDIATE')
             existing = _existing_submission(db, request, request_json, digest)
@@ -495,12 +496,12 @@ def resume(context, operation_id, request_id):
         attempt = row['attempt'] + 1
         evidence = context.service_root / 'attempts' / operation_id / str(attempt)
         try:
-            evidence.mkdir(parents=True, exist_ok=False)
+            evidence.mkdir(parents=True, exist_ok=False, mode=0o700)
         except FileExistsError:
             # BEGIN IMMEDIATE and the retained row establish that this next
             # attempt has never been admitted. Keep its abandoned evidence.
             evidence = Path(tempfile.mkdtemp(prefix=f'{attempt}-', dir=evidence.parent))
-        (evidence / 'input.json').write_text(encoded({'request':asdict(request), **frozen}))
+        write_private(evidence/'input.json', encoded({'request':asdict(request), **frozen}))
         db.execute('INSERT INTO resumes VALUES (?,?)', (request_id, operation_id))
         db.execute("UPDATE operations SET state='queued',attempt=?,previous_evidence=evidence,evidence=?,result=NULL,error=NULL WHERE operation_id=?", (attempt, str(evidence), operation_id))
         return _record(_row(db, operation_id))

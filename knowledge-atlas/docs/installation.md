@@ -14,7 +14,7 @@ and the vendor CLI for each selected provider. From the package directory run
 (or activate `.venv` for the examples below). Native preparation, component
 startup and MCP operation run directly on the host.
 
-The runtime recipe packages PoC9's retained native build: Wiki-LLM's local SQLite/MCP mode, the unchanged Utopia extraction library through its existing Rust wrapper, patched TerminusDB/embedded VectorLink/Lance, and the exact Gemma Q4 artifacts. It does not require Redis, PostgreSQL or the full Utopia server. Source revisions, patches and acquisition provenance are in `runtime/components.json`, `runtime/patches/manifest.json` and `runtime/source-manifest.json`.
+The experimental runtime recipe packages pinned OpenWiki Code Brain, its hash-verified Node distribution and frozen production dependency closure, the unchanged Utopia extraction library through its existing Rust wrapper, patched TerminusDB/embedded VectorLink/Lance, and the exact Gemma Q4 artifacts. It does not require Redis, PostgreSQL or the full Utopia server. Source revisions, patches and acquisition provenance are in `runtime/components.json`, `runtime/patches/manifest.json` and `runtime/source-manifest.json`.
 
 Create a configuration outside the plugin:
 
@@ -33,11 +33,11 @@ Preparation requires Git, Cargo/Rust, C/C++ tools, CMake, Ninja, make, m4, proto
 
 On Linux ARM64, the TerminusDB build uses one code-generation unit for the locked `lance-bitpacking` crate to address the observed compiler memory failure. This leaves other targets, source pins and the retained single-job/debug settings unchanged. The effective Cargo command is retained in `prepare.log`.
 
-Preparation clones exact source revisions, checks and applies retained patches, builds SWI-Prolog from its verified archive, builds TerminusDB and the unchanged extraction wrapper, downloads hash-verified model files, and creates a separate Python environment. Preserve `prepare.log` after a failure. A nonempty unrecognized destination is not overwritten. Repeating preparation of a completed runtime validates it; it does not silently rebuild or replace it.
+Preparation clones exact source revisions, checks and applies retained patches, acquires pinned Node/pnpm for the frozen OpenWiki build (pnpm is build-only; Node and legal notices remain), builds SWI-Prolog from its verified archive, builds TerminusDB and the unchanged extraction wrapper, downloads hash-verified model files, and creates a separate Python environment from the hash-pinned native requirements lock. Preserve `prepare.log` and `openwiki-prepare.log` after a failure. A nonempty unrecognized destination is not overwritten. Repeating preparation of a completed runtime validates it; it does not silently rebuild or replace it.
 
-The manifest records build artifact hashes, actual source inventories, toolchain versions and Python dependencies. Validation checks the model/profile pins, loaded native library, Wiki assets and prepared environment. Validation does not demonstrate semantic quality, a successful model call, or historical search equivalence; those require native qualification.
+The manifest records build artifact hashes, actual source inventories, toolchain versions and Python dependencies. Validation checks the model/profile pins, loaded native library, complete OpenWiki dist/production dependency inventory and prepared environment. Validation does not demonstrate semantic quality, a successful model call, or historical search equivalence; those require native qualification.
 
-Keep atlas data and service configuration outside the plugin and runtime installation. The recommended custom Docker image packages the same qualified native components; see [the Docker guide](../docker/README.md). Upstream images alone do not supply PoC9's retained patches or establish equivalent behavior. A hosted Wiki/full-Utopia container remains a different deployment.
+Keep atlas data and service configuration outside the plugin and runtime installation. The released custom Docker image packages its qualified native components; an experimental OpenWiki image must be separately built and qualified before deployment; see [the Docker guide](../docker/README.md). Upstream images alone do not supply PoC9's retained patches or establish equivalent behavior. A hosted Wiki/full-Utopia container remains a different deployment.
 
 ## Plugin service and host launch
 
@@ -110,7 +110,7 @@ a new version; automatic downgrade or data rewrite is not performed.
 | Component | Native first-version use | Container option and limitation |
 | --- | --- | --- |
 | TerminusDB + VectorLink/Lance | Pinned source build with retained PoC9 patches | Upstream TerminusDB images exist, but a qualified image must include the exact three adaptations; an upstream tag alone is insufficient. |
-| Wiki-LLM | Local SQLite/MCP package | Hosted Wiki containers are a different deployment from this local tool path. |
+| OpenWiki Code Brain | Pinned native local MCP lifecycle; raw-only connector capture | Personal Brain authoring and hosted Wiki servers are not substituted for the candidate producer. Historical B0 remains readable. |
 | Utopia | Unchanged extraction library via the retained Rust wrapper | A full Utopia service adds unrelated server dependencies; it does not replace the selected wrapper. |
 | Gemma | Exact Q4 model, tokenizer and qualified runtime | The PoC used a separate embedding container; the optional Atlas Docker image packages this same runtime. |
 | Redis / PostgreSQL | Not needed by the selected atlas backend | Their availability as images does not establish a need for them here. |

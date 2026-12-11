@@ -1,5 +1,11 @@
 # Docker installation
 
+> Experimental OpenWiki branch: this source replaces the candidate producer and
+> requires a fresh runtime volume. Existing released-image documentation below
+> is historical. Do not substitute a component test for the final built-image
+> qualification or switch a live deployment with this branch.
+
+
 Image delivery requires a published, anonymously verified digest for the
 selected Atlas release and host architecture. The 0.4.0 image is Linux ARM64.
 For a release with a verified multi-platform index, Docker selects the

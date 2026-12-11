@@ -1,18 +1,34 @@
 # Native model providers
 
-The provider seam retains PoC9's two purposes: a native Wiki MCP tool-using agent and structured Utopia/admission calls. `runtime/wiki-agent-codex.py`, `runtime/relation-model-codex.py` and `runtime/model-profiles.json` retain the PoC9 transport and explicit stage profiles. The wrapper supplies explicit executable selection, stage identity and durable per-call evidence; it does not replace native Wiki editing or Utopia parsing.
+The provider seam retains two responsibilities: configured host-native
+OpenWiki Code Brain authoring, and unchanged structured Utopia/admission
+calls. `runtime/wiki-agent-codex.py`, `runtime/relation-model-codex.py`
+and `runtime/model-profiles.json` preserve explicit provider/model/effort
+profiles. Legacy LLM Wiki transport remains only for historical B0 evidence
+and controlled comparative tests, not as production fallback.
 
-Profiles select `provider`, `model`, `effort` and `guidance` independently for `wiki`, `open`, `phrase`, `proposal`, `review_extension` and `grounded_answer`. The shipped `runtime/model-profiles.json` names Codex explicitly for all six stages and supplies the defaults when you omit profile configuration. To override them, supply all six stages with an explicit provider in each. Incomplete profiles fail validation before a provider is invoked.
+The branch-local OpenWiki authoring proxy forwards exactly the native
+`openwiki_begin`, `openwiki_submit_plan`, `openwiki_next_page`,
+`openwiki_inspect_page_claims`, `openwiki_submit_page`, and
+`openwiki_finish` lifecycle tools, plus the bounded mechanical
+`atlas_read_source`, `atlas_read_sources` and `atlas_write_page`.
+Single/path-batch/paged reads return exact selected UTF-8 text; an oversized
+batch fails without silent truncation. Page writes bind to the active native
+job. Both hosts use the same operational prompt and retain tool traces.
+No arbitrary shell, file access, connectors, or acceptance tools are exposed
+to the author. Native completion and Claim evidence are independently verified.
 
-Changing one stage changes that stage's reuse identity without changing unrelated profiles. Optional Wiki task guidance is delivered to the native MCP agent alongside the unchanged upstream guide; it does not edit that guide. The caller's host does not choose a provider implicitly.
-
-Codex uses its existing native authentication. Atlas does not copy login credentials. Calls record the actual CLI version, adapter hash and effective stage profile; failures retain stdout/stderr and request evidence without automatic model retries. Native system/user messages retain PoC9's instruction-file adaptation. Wiki calls retain its guide/search/read/create/edit/append/lint tool loop and explicit completion status.
-
-The installed CLI inspected during implementation was Codex 0.167.0; its `exec --help` exposes ephemeral execution, ignored user configuration, JSON events and output schemas. See the [official Codex execution configuration documentation](https://learn.chatgpt.com/docs/github-action#configure-codex-exec). CLI inspection and deterministic transport tests do not establish authenticated native execution or host/platform qualification.
-
-Claude Code uses ordinary authenticated `claude -p` with an explicit per-call MCP configuration and its own stage profiles. It never probes Codex. Native structured messages preserve their system/user roles; The Atlas Wiki MCP server registers the native handlers, removes tools outside the authoring allowlist, and then starts its stdio session. Both hosts see `guide`, `search`, `read`, `create`, `edit`, `append`, and `lint`. The guide remains the pinned upstream text and can mention capabilities available in other deployments. Built-in tools and unrelated MCP configuration are disabled. It does not use `--bare`, which would change normal authentication behavior.
-
-The inspected Claude Code version is 2.1.319. See the [official CLI reference](https://code.claude.com/docs/en/cli-reference). Configure each selected stage explicitly, for example `{"provider":"claude","model":"sonnet","effort":"high","guidance":""}`; do not reuse Codex model names. Per-call evidence retains stream events, stderr, effective profile and configuration. Deterministic transport checks establish only interface behavior. See [verification.md](verification.md) for the separately recorded native provider and lifecycle results and remaining platform prerequisites. ACP remains deferred; full cross-platform qualification is not claimed.
+Codex uses ephemeral read-only execution with an explicit MCP tool allowlist.
+Claude Code uses authenticated `claude -p`, explicit MCP configuration,
+disabled built-in tools and the same allowlist. Configure each stage explicitly,
+e.g. `{"provider":"claude","model":"sonnet","effort":"high","guidance":""}`.
+Do not mix provider-specific model names. The installed CLI, provider adapter,
+prompt and effective profile identities are recorded. Native structured
+messages preserve system/user roles; failures preserve attempt evidence.
+The producer's Node, dist and production closure identity is also bound.
+See [OpenWiki integration](openwiki-integration.md) and
+[verification](verification.md); development component qualification is not
+a claim of production image or cross-platform acceptance.
 
 ## Consistent entity naming during updates
 
@@ -32,7 +48,7 @@ post-processing merge of model output.
 
 ## Extraction quality fixture
 
-Atlas retains the full Markdown of each Wiki page in Git. The extraction passage omits link-only directory tables and standalone links in named navigation sections such as Map, Related, and See also. Factual tables, prose with links, and fenced examples stay in the passage. Statement payloads from new extractions carry a `modality` list for native mood qualifiers. The native resolver keeps these statements outside factual relation bindings.
+Atlas retains the full Markdown of each Wiki page in Git. For native OpenWiki, the versioned extraction passage first removes only verified machine generation/verification timestamps; the authoritative page remains unchanged. The extraction passage omits link-only directory tables and standalone links in named navigation sections such as Map, Related, and See also. Factual tables, prose with links, and fenced examples stay in the passage. Statement payloads from new extractions carry a `modality` list for native mood qualifiers. The native resolver keeps these statements outside factual relation bindings.
 
 Run `python -m pytest -q tests/test_extraction_quality.py` for the controlled PETG fixture. It checks four navigation fragments, five evidence fragments, both native mood representations and reuse after a navigation-only edit. This measures passage selection and representation. General model extraction quality requires separately labeled sources and live evaluations.
 

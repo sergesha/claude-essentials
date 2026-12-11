@@ -69,12 +69,14 @@ def native_call(stage, payload, model, calls, *, previous_calls=None, model_prof
         return {'error':str(exc)}
 
 
-def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profile=None, max_workers=1):
+def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profile=None, max_workers=1, reuse_same_attempt=False, fallback_on_invalid_refs=False, retain_failure=None):
     """Extract a {relative page path: Markdown text} export into one retained bundle.
 
     Calls may overlap only across independent pages; output retains input order.
     Reuse is exact and opt-in via an explicit model profile, from the selected
     previous extraction only. Cached raw replies still pass the native parser.
+    A bounded quality retry may reuse the exact successful pages from its own
+    first attempt without opting into persistent cross-attempt reuse.
     """
     if not isinstance(max_workers,int) or isinstance(max_workers,bool) or max_workers<1:
         raise ValueError('max_workers must be a positive integer')
@@ -104,12 +106,14 @@ def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profil
                'cache_contract':copy.deepcopy(contract),'reused':False,'mode':'full'}
         try:
             old=previous_calls.get(filename);parsed=None;baseline=None
-            if model_profile is None:
+            if model_profile is None and not reuse_same_attempt:
                 trace['cache_reason'] = 'reuse_disabled'
             elif old is None:
                 trace['cache_reason'] = 'no_previous_page'
             elif old.get('cache_contract') != contract:
                 trace['cache_reason'] = 'contract_changed'
+            elif old.get('native_claim_coverage_unresolved'):
+                trace['cache_reason'] = 'previous_native_claim_coverage_unresolved'
             elif old.get('error') or not isinstance(old.get('native_response'), str):
                 trace['cache_reason'] = 'previous_response_unavailable'
             else:
@@ -123,6 +127,8 @@ def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profil
                             for field in ('request','request_sha256','response','native_response'):
                                 trace[field]=copy.deepcopy(old[field])
                             trace.update(reused=True,reused_from=key,mode='reused',cache_reason='exact_match')
+                            if reuse_same_attempt and old.get('reference_fallback'):
+                                trace['reference_fallback']=copy.deepcopy(old['reference_fallback'])
                         elif filename in previous_passages and previous_passages[filename]!=text:
                             old_request={'operation':'open','messages':native('prepare',{
                                 'filename':filename,'text':previous_passages[filename]})}
@@ -145,17 +151,32 @@ def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profil
                 reply=model(request);trace['response']=copy.deepcopy(reply)
                 raw=response_text(reply)
                 if baseline is not None:
-                    raw=json.dumps(expand_statement_references(decode_reference_response(raw),baseline),ensure_ascii=False)
+                    try:
+                        raw=json.dumps(expand_statement_references(decode_reference_response(raw),baseline),ensure_ascii=False)
+                        parsed=native('parse',raw)
+                        if parsed['skipped'] or parsed['truncated']:
+                            raise ValueError('incomplete native extraction after statement-reference expansion')
+                    except ValueError as invalid:
+                        if not fallback_on_invalid_refs:raise
+                        # Preserve the rejected native update verbatim. A full
+                        # current-page request contains no stale prior references.
+                        trace['reference_fallback']={'request':copy.deepcopy(request),
+                            'response':copy.deepcopy(reply),'reason':str(invalid)}
+                        trace.update(mode='full_after_invalid_refs',cache_reason='invalid_statement_reference',
+                                     request=copy.deepcopy(page_request),request_sha256=digest(page_request))
+                        trace.pop('response',None)  # rejected reply lives only in reference_fallback
+                        reply=model(page_request);trace['response']=copy.deepcopy(reply)
+                        raw=response_text(reply);parsed=native('parse',raw)
+                else:
+                    parsed=native('parse',raw)
                 trace['native_response']=raw
-                parsed=native('parse',raw)
-                if baseline is not None and (parsed['skipped'] or parsed['truncated']):
-                    raise ValueError('incomplete native extraction after statement-reference expansion')
             trace['parsed']=copy.deepcopy(parsed)
         except (ValueError,RuntimeError,OSError) as exc:
             trace['error']=str(exc)
             raise RuntimeError('extraction failed for '+filename+': '+str(exc)) from exc
         finally:
             trace['elapsed_seconds']=time.monotonic()-started
+            if trace.get('error') and retain_failure:retain_failure(copy.deepcopy(trace))
         return filename,parsed,trace
 
     result={'passage_version':PASSAGE_VERSION,'entities':[],'statements':[],'names':[],'time':[],'skipped':0,'truncated':False,'model_calls':[]}
@@ -167,7 +188,7 @@ def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profil
         for key in ('entities','names','time'):result[key].extend(parsed.get(key,[]))
         result['skipped']+=parsed['skipped'];result['truncated']|=parsed['truncated']
     reused=sum(trace['reused'] for trace in result['model_calls'])
-    result['cache']={'reused_pages':reused,'model_pages':len(jobs)-reused,'enabled':model_profile is not None}
+    result['cache']={'reused_pages':reused,'model_pages':len(jobs)-reused,'enabled':model_profile is not None or reuse_same_attempt}
     return result
 
 

@@ -277,7 +277,11 @@ def propose_resolution(store, base, *, actor, recorded_at, base_publication=None
         if previous is None:raise TypeDecisionUnavailable('no pending relation decisions')
         bundle=human_decision(previous,old['extraction'],actor=actor,model=model,**human)
     else:
-        bundle=resolve_relations(old['extraction'],model=model,previous=previous)
+        if old.get('wiki',{}).get('compiler') == 'openwiki-code-brain':
+            from .openwiki_extraction import resolve_native_relations
+            bundle=resolve_native_relations(old['extraction'],model=model,previous=previous)
+        else:
+            bundle=resolve_relations(old['extraction'],model=model,previous=previous)
     candidate=propose_records(store,base,[],actor=actor,method='Controlled relation resolution',
         reason='Resolve relation types; knowledge acceptance remains separate',recorded_at=recorded_at,
         base_publication=base_publication)

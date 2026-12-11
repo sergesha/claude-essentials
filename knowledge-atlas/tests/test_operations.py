@@ -47,6 +47,8 @@ def test_same_request_reuses_operation(tmp_path):
     second = submit(context, req)
     assert first.operation_id == second.operation_id
     assert json.loads((first.evidence / 'input.json').read_text())['configuration'] == {}
+    assert first.evidence.stat().st_mode & 0o077 == 0
+    assert (first.evidence/'input.json').stat().st_mode & 0o077 == 0
 
 
 def test_changed_payload_conflicts(tmp_path):
@@ -126,6 +128,8 @@ def test_resume_requires_reconciliation_and_new_workspace(tmp_path):
     resumed = resume(context, operation.operation_id, str(uuid.uuid4()))
     assert resumed.attempt == 2
     assert resumed.evidence != previous.evidence
+    assert resumed.evidence.stat().st_mode & 0o077 == 0
+    assert (resumed.evidence/'input.json').stat().st_mode & 0o077 == 0
     process = dispatch(context); process.join(10)
     failed = inspect_operation(context, operation.operation_id)
     assert failed.state == 'failed'

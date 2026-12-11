@@ -19,6 +19,7 @@ def transport(request, tmp_path, monkeypatch):
     assets = tmp_path / 'assets'
     assets.mkdir()
     shutil.copy2(_assets() / 'wiki-agent-codex.py', assets)
+    shutil.copy2(_assets() / 'openwiki-instructions.txt', assets)
     instructions = assets / 'wiki-instructions.txt'
     instructions.write_text('Shared operational instruction A.\n')
     if request.param == 'codex':
@@ -73,3 +74,21 @@ def test_wiki_task_guidance_reaches_native_host_and_changes_identity(transport, 
     payload = json.loads(delivered.removeprefix(instructions.read_text()))
     assert payload['guidance'] == 'Maintain this Wiki using the native guide; verify source support.'
     assert json.loads((tmp_path / 'call' / 'profile.json').read_text())['guidance'] == profile.guidance
+
+def test_openwiki_transport_uses_only_native_tools(transport, tmp_path):
+    from knowledge_atlas.openwiki_mcp import TOOLS
+    provider, profile, _, capture = transport
+    result = asyncio.run(provider.wiki({'workspace': str(tmp_path / 'wiki'),
+        'native_dist': '/private/native/dist', 'root': '/selected/repo', 'mode': 'update', 'force': True,
+        'mcp': {'command': '/native/python', 'args': ['openwiki_mcp.py']},
+        'sources': [{'producer_path': 'evidence.md'}]}, profile, tmp_path / 'call'))
+    assert result['status'] == 'completed'
+    actual = json.loads(capture.read_text())
+    assert actual['input'].startswith('You are the native OpenWiki Code Brain author')
+    assert 'evidence.md' in actual['input']
+    assert '/private/native/dist' not in actual['input']
+    command = json.dumps(actual)
+    for tool in TOOLS:
+        assert tool in command
+    assert 'mcp__wiki__create' not in command
+    assert 'mcp_servers.wiki.tools.create.approval_mode' not in command

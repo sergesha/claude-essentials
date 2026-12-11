@@ -22,7 +22,7 @@ def seed(prepared_identity_fixture, monkeypatch):
     pins = runtime._assets() / 'components.json'
     components = json.loads(pins.read_text())
     components['embedding'] = {'model': 'example/fixture', 'revision': 'a' * 40}
-    for directory, name in [('wiki', 'wiki_llm'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')]:
+    for directory, name in [('openwiki', 'openwiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')]:
         source = root / directory
         source.mkdir(exist_ok=True)
         git = ['git', '-C', str(source)]

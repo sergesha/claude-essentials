@@ -360,14 +360,17 @@ def test_interrupted_acceptance_requires_explicit_resume_with_original_attributi
     from knowledge_atlas.operations import resume
     first_input = replay.evidence / 'input.json'
     abandoned = first_input.parent.parent / '2' / 'input.json'
-    write_text = Path.write_text
-    def fail_before_admission(path, data, *args, **kwargs):
+    from knowledge_atlas import operations
+    write_private = operations.write_private
+    def fail_before_admission(path, data):
         if path == abandoned:
-            write_text(path, data[:12])
+            # Simulate a retained partial attempt from an interrupted older
+            # writer; the new owner-private atomic writer is the actual seam.
+            write_private(path, data[:12])
             raise OSError('interrupted evidence write')
-        return write_text(path, data, *args, **kwargs)
+        return write_private(path, data)
     with monkeypatch.context() as fault:
-        fault.setattr(Path, 'write_text', fail_before_admission)
+        fault.setattr(operations, 'write_private', fail_before_admission)
         with pytest.raises(OSError, match='interrupted evidence write'):
             resume(restarted.context, op_id, resume_id)
     assert client.operation(op_id) == replay

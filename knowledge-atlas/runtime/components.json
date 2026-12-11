@@ -2,7 +2,8 @@
   "wiki_llm": {
     "repository": "https://github.com/lucasastorian/llmwiki",
     "revision": "aac3e6493306b7fff3b09cb181ca93918e93d0e6",
-    "source": "vendor/llmwiki"
+    "source": "vendor/llmwiki",
+    "integration": "historical comparison only; not installed by current runtime"
   },
   "utopia_extract": {
     "repository": "https://github.com/deeplethe/utopia",
@@ -33,5 +34,28 @@
     "version": "7.0.0",
     "integration": "Existing VectorLink dependency; patches/lance-7.0.0-fts-prefilter.patch unions FTS segment coverage before filtering",
     "crate_sha256": "3944aca86f4c78f4da04af1c2bf33e664a2826b7af72972ad200d6b9de59019f"
+  },
+  "openwiki": {
+    "repository": "https://github.com/langchain-ai/openwiki.git",
+    "revision": "543c60f74e4b74a38447eac42f0c0fbd126f1182",
+    "version": "0.9.0",
+    "lock_sha256": "730e3fd24430439a6994ec863071606f5f61480632f33b19e74c12d07bffac30",
+    "node_version": "26.14.0",
+    "pnpm_version": "11.25.0",
+    "pnpm_sha256": "33dd0748f27e7916c4f1c8b6943461983e3453b06bbda6312a6280130b4881e5",
+    "node_archives": {
+      "macos-arm64": [
+        "darwin-arm64",
+        "57b68150e469154b550b3c7cc37311c53daeeb8517641d601e40c53e4c8ce26a"
+      ],
+      "linux-arm64": [
+        "linux-arm64",
+        "99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b"
+      ],
+      "linux-x86_64": [
+        "linux-x64",
+        "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1"
+      ]
+    }
   }
 }

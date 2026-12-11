@@ -97,3 +97,18 @@ def test_navigation_only_edit_reuses_native_request_and_keeps_wiki(monkeypatch, 
     assert len(calls) == 1 and calls[0]['messages'][0]['content'] == extraction_passage(PAGE)
     assert first['model_calls'][0]['cache_reason'] == 'no_previous_page'
     assert second['model_calls'][0]['cache_reason'] == 'exact_match'
+
+
+def test_openwiki_machine_stamps_do_not_change_extraction_passage():
+    from knowledge_atlas.core.extraction_passage import openwiki_passage
+    raw=('---\ntype: Concept\ntitle: A report\nverified:\n  - by: openwiki/0.9.0\n'
+         '    at: 2026-12-10T22:23:35.167Z\nsources:\n  - resource: repo://a#L1\n'
+         'generated: { by: "codex", at: "2026-12-10T22:23:35.167Z" }\n---\n\n'
+         '# Trial\nA was not performed under wet conditions.\n')
+    updated=raw.replace('22:23:35.167','22:24:19.449')
+    normalized=openwiki_passage(raw)
+    assert normalized==openwiki_passage(updated)
+    assert 'A was not performed under wet conditions.' in normalized
+    assert 'sources:' in normalized and 'title: A report' in normalized
+    assert 'verified:' not in normalized and 'generated:' not in normalized
+    assert openwiki_passage(raw.replace('openwiki/0.9.0','human reviewer'))!=normalized

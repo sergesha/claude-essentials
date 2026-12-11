@@ -68,9 +68,88 @@ def _validate_leaf(repo, oid, kind):
         raise ValueError('invalid ' + kind + ' content module')
 
 
+def _capture_from_git(repo, oid, *, full=False):
+    from .source_retention import restore_source_set
+    manifest_present = bool(git(repo,'ls-tree','--name-only',oid,'capture.json'))
+    original_entry=git(repo,'ls-tree',oid,'originals')
+    if original_entry and not original_entry.startswith('040000 tree '):
+        raise ValueError('invalid captured originals tree')
+    if not manifest_present:
+        if original_entry:raise ValueError('original assets without source capture manifest')
+        return (None,{},None,None) if full else (None,{})
+    # Read exact blobs in one Git batch; no per-source subprocess or text decoder
+    # is used for original binary data.
+    entries=git(repo,'ls-tree','-r','-z',oid,'originals/','raw/','capture.json','provenance.json',binary=True)
+    objects=[]
+    for entry in entries.rstrip(b'\0').split(b'\0'):
+        header,name=entry.split(b'\t',1);mode,kind,digest=header.split(b' ')
+        path=name.decode('utf-8')
+        if mode!=b'100644' or kind!=b'blob':
+            raise ValueError('invalid captured source file mode')
+        if path.startswith('originals/') and not re.fullmatch(r'originals/[0-9a-f]{64}',path):
+            raise ValueError('invalid captured original path')
+        objects.append((path,digest))
+    batch=git(repo,'cat-file','--batch',binary=True,data=b''.join(digest+b'\n' for _,digest in objects))
+    values={};offset=0
+    for name,digest in objects:
+        newline=batch.index(b'\n',offset);header=batch[offset:newline].split(b' ')
+        if header[:2]!=[digest,b'blob'] or len(header)!=3:raise ValueError('invalid captured Git blob')
+        end=newline+1+int(header[2])
+        if batch[end:end+1]!=b'\n':raise ValueError('truncated captured Git blob')
+        values[name]=batch[newline+1:end];offset=end+1
+    if offset!=len(batch):raise ValueError('unexpected captured Git blob output')
+    payload=json.loads(values['capture.json'])
+    originals={name[10:]:data for name,data in values.items() if name.startswith('originals/')}
+    provenance=json.loads(values['provenance.json'])
+    raw={name[4:]:data for name,data in values.items() if name.startswith('raw/')}
+    restore_source_set(payload,originals,provenance,raw)
+    return (payload,originals,provenance,raw) if full else (payload,originals)
+
+
+def _validate_capture_selection(source_repo,source_oid,knowledge_repo,knowledge_oid,project_repo,project_oid):
+    # A capture-aware source pin must match the exact selected knowledge pin,
+    # including unpublished historical candidates reconstructed from archives.
+    if not git(source_repo,'ls-tree','--name-only',source_oid,'capture.json'):
+        if git(source_repo,'ls-tree','-r','--name-only',source_oid,'originals/'):
+            raise ValueError('original assets without source capture manifest')
+        return
+    from .source_retention import restore_source_set
+    capture,originals,provenance,raw=_capture_from_git(source_repo,source_oid,full=True)
+    wiki=json.loads(git(knowledge_repo,'show',knowledge_oid+':wiki.json'))
+    _validate_capture_owner(capture,wiki,project_repo,project_oid)
+    records=wiki['sources']
+    if [{k:v for k,v in row.items() if k!='content'} for row in records]!=provenance:
+        raise ValueError('capture Wiki source metadata differs from selected source provenance')
+    restore_source_set(capture,originals,records,raw)
+
+
+def _validate_capture_owner(capture,wiki,repo,commit):
+    if capture['project_id']!=package_identity(repo,commit):
+        raise ValueError('capture project identity differs from selected Atlas')
+    base=capture['base_content']
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',base):
+        raise ValueError('capture base content must be exact')
+    git(repo,'merge-base','--is-ancestor',base,commit)
+    _validate_producer_capture(capture,wiki)
+
+
+def _validate_producer_capture(capture,wiki):
+    native=wiki.get('openwiki')
+    if native is None:return  # retained legacy or storage-only snapshot
+    for key in ('project_id','base_content','semantic_identity','evidence_identity'):
+        if native.get(key)!=capture[key]:
+            raise ValueError('native OpenWiki binding differs from selected source capture')
+    actual={r['source_id']:(r['producer_path'],r['filename'],r['sha256']) for r in native['source_inventory']}
+    expected={r['source_id']:(r['producer_path'],r['filename'],r['text_sha256']) for r in capture['canonical']}
+    if actual!=expected:raise ValueError('native source inventory differs from capture')
+    from .source_retention import validate_native_capture
+    validate_native_capture(capture,wiki)
+
+
 def _validate_leaf_payloads(repo, oid, kind):
     if kind == 'sources':
         validate_source_records(json.loads(git(repo, 'show', oid + ':provenance.json')))
+        _capture_from_git(repo,oid)
     elif kind == 'knowledge':
         wiki = json.loads(git(repo, 'show', oid + ':wiki.json'))
         validate_source_records(wiki['sources'])
@@ -188,6 +267,8 @@ class GitStore:
                 node.setdefault('inclusions', []).append({'mount': mount, 'publication': publication})
             if kind != 'atlas':
                 _validate_leaf(path, oid, kind)
+                if kind=='sources' and git(path,'ls-tree','-r','--name-only',oid,'originals/') and not git(path,'ls-tree','--name-only',oid,'capture.json'):
+                    raise ValueError('original assets without source capture manifest')
                 return
             manifest=project_manifest(path, oid)
             if manifest['package_id']!=identity:
@@ -199,12 +280,19 @@ class GitStore:
                 inclusion=mount+'/'+mod['mount'] if mount else mod['mount']
                 visit(child, child.root, mod['commit'], mod['package_id'], inclusion,
                       ancestors | {identity}, mod.get('kind', name), mod.get('publication'))
+            if 'sources' in manifest['modules']:
+                source=manifest['modules']['sources'];source_owner=owner._module_store(path,source)
+                if git(source_owner.root,'ls-tree','--name-only',source['commit'],'capture.json'):
+                    knowledge=manifest['modules'].get('knowledge')
+                    if knowledge is None:raise ValueError('capture requires selected knowledge module')
+                    knowledge_owner=owner._module_store(path,knowledge)
+                    _validate_capture_selection(source_owner.root,source['commit'],knowledge_owner.root,knowledge['commit'],path,oid)
 
         path = self.root if root is None else root
         visit(self.at_repository(path),path,commit,None,'',set(),kind)
         return list(nodes.values())
 
-    def snapshot(self,wiki,extraction,evidence,*,recorded_at,relation_model=None,relation_bundle=None,relation_previous=None):
+    def snapshot(self,wiki,extraction,evidence,*,recorded_at,relation_model=None,relation_bundle=None,relation_previous=None,source_set=None):
         from .relations import resolve_relations, validate_bundle
         if datetime.fromisoformat(recorded_at.replace('Z','+00:00')).tzinfo is None:
             raise ValueError('recorded_at requires timezone')
@@ -220,6 +308,7 @@ class GitStore:
                 raise ValueError('source digest mismatch: '+name)
             if name in sources:raise ValueError('duplicate source name')
             sources[name]=raw
+        previous_snapshot = {}
         if (self.root/'.git').exists():
             previous_snapshot = self.read(git(self.root,'rev-parse','HEAD'))
             if relation_previous is None:
@@ -227,6 +316,27 @@ class GitStore:
             previous = previous_snapshot['manifest']['modules']
         else:
             previous = {}
+        from .source_retention import capture_payload, restore_source_set
+        capture=None; originals={}
+        if source_set is not None:
+            if not previous_snapshot or source_set.project_id!=package_identity(self.root,'HEAD'):
+                raise ValueError('source capture project differs from selected Atlas')
+            if source_set.content_commit != git(self.root,'rev-parse','HEAD'):
+                raise ValueError('source capture base differs from selected content')
+            capture=capture_payload(source_set,wiki['sources'])
+            _validate_producer_capture(capture,wiki)
+            originals=dict(source_set.raw_assets)
+        elif 'source_capture' in previous_snapshot:
+            capture=previous_snapshot['source_capture']
+            originals=previous_snapshot['originals']
+            # Revisions that don't change sources retain the exact captured closure;
+            # changes without replacement lineage fail before any repository write.
+            try:
+                retained=restore_source_set(capture,originals,wiki['sources'],sources)
+                if capture_payload(retained,wiki['sources']) != capture:
+                    raise ValueError('capture identity changed')
+            except ValueError as error:
+                raise ValueError('capture lineage required for changed source records') from error
         paths = {kind:self.module_path(self.root,previous[kind]) if kind in previous else self.base/'modules'/kind
                  for kind in ('sources','knowledge')}
         for kind, path in paths.items():
@@ -236,6 +346,16 @@ class GitStore:
                 _repo(path)
                 _validate_leaf(path, 'HEAD', kind)
                 _validate_leaf_payloads(path, 'HEAD', kind)
+        # Validate the managed original workspace before touching either leaf.
+        if capture is not None and paths['sources'].exists():
+            original_dir=paths['sources']/'originals'
+            capture_path=paths['sources']/'capture.json'
+            if (original_dir.is_symlink() or original_dir.exists() and not original_dir.is_dir()
+                    or capture_path.is_symlink() or capture_path.exists() and not capture_path.is_file()):
+                raise ValueError('invalid capture workspace paths')
+            if original_dir.exists() and any(p.is_symlink() or not p.is_file() or
+                    not re.fullmatch(r'[0-9a-f]{64}',p.name) for p in original_dir.iterdir()):
+                raise ValueError('invalid capture original workspace')
         relations = (validate_bundle(relation_bundle, extraction) if relation_bundle is not None else
                      resolve_relations(extraction, model=relation_model, previous=relation_previous))
         package_id=_repo(self.root)
@@ -250,6 +370,12 @@ class GitStore:
                     if old.name not in sources:old.unlink()
                 for name,raw in sources.items():(rawdir/name).write_bytes(raw)
                 _json(path/'provenance.json',[{k:v for k,v in s.items() if k!='content'} for s in wiki['sources']])
+                if capture is not None:
+                    original_dir=path/'originals';original_dir.mkdir(exist_ok=True)
+                    for old in original_dir.iterdir():
+                        if old.name not in originals:old.unlink()
+                    for digest,raw in originals.items():(original_dir/digest).write_bytes(raw)
+                    _json(path/'capture.json',capture)
             else:
                 _json(path/'wiki.json',wiki)
                 _json(path/'extraction.json',extraction)
@@ -292,8 +418,12 @@ class GitStore:
             if identity!=mod['package_id']:raise ValueError('package identity mismatch')
             if kind=='sources':
                 validate_source_records(json.loads(git(path, 'show', oid+':provenance.json')))
-                result['sources']={name[4:]:git(path,'show',oid+':'+name,binary=True)
+                capture,originals,_,raw=_capture_from_git(path,oid,full=True)
+                result['sources']=raw if capture is not None else {name[4:]:git(path,'show',oid+':'+name,binary=True)
                     for name in git(path,'ls-tree','-r','--name-only',oid,'raw/').splitlines()}
+                if capture is not None:
+                    result['source_capture']=capture
+                    result['originals']=originals
             elif kind=='knowledge':
                 for name in ('wiki','extraction','evidence'):
                     result[name]=json.loads(git(path,'show',oid+':'+name+'.json'))
@@ -310,6 +440,11 @@ class GitStore:
                 included[key]['mounts'].append(mod['mount'])
                 included[key].setdefault('inclusions', []).append(
                     {'mount': mod['mount'], 'publication': mod['publication']})
+        if 'source_capture' in result:
+            from .source_retention import restore_source_set
+            if 'wiki' not in result:raise ValueError('capture requires selected knowledge module')
+            _validate_capture_owner(result['source_capture'],result['wiki'],repo,commit)
+            restore_source_set(result['source_capture'],result['originals'],result['wiki']['sources'],result['sources'])
         if git(repo,'ls-tree','--name-only',commit,'relations.json'):
             result['relations']=json.loads(git(repo,'show',commit+':relations.json'))
         if 'relations' in result:

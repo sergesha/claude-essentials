@@ -12,7 +12,7 @@ from .runtime import RuntimeMismatch
 
 # Relative entry points used by the native service. Sources, Python and SWI
 # stay at the paths used by their build; only the model and provider CLIs are acquired.
-SEED_ENTRIES = ('wiki', 'terminusdb', 'vectorlink', 'extract', 'native-tools',
+SEED_ENTRIES = ('openwiki', 'terminusdb', 'vectorlink', 'extract', 'native-tools',
                 'python', 'chunking.py', 'embedding-profile.json', 'runtime.json')
 
 
