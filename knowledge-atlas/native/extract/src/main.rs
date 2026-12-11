@@ -17,8 +17,46 @@ fn parse(raw: &str) -> Result<serde_json::Value, String> {
         "time": x.time, "skipped":x.skipped,"truncated":x.truncated
     }))
 }
+// Native helper output is provisional: the Atlas admitted-binding boundary must
+// verify units, lexical fidelity, precision and evidence before any projection.
+fn normalize(input: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use serde_json::{json, Value};
+    use utopia_extract::{attribute_value, normalize_attr_value, read_time};
+    let datatype = input["datatype"].as_str().ok_or("datatype required")?;
+    if !matches!(datatype, "number" | "date" | "text") {
+        return Err("unsupported normalization datatype".into());
+    }
+    let unit = match input.get("declared_unit") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() && datatype == "number" => Some(s.as_str()),
+        _ => return Err("declared_unit must be a nonempty string for number, or null".into()),
+    };
+    let raw = input.get("raw").ok_or("raw value required")?;
+    // In particular, never retry a rejected declared-unit result without it.
+    let value = match unit {
+        Some(_) => attribute_value(datatype, unit, raw),
+        None => normalize_attr_value(datatype, raw),
+    };
+    let temporal = if datatype == "date" && value.is_some() {
+        raw.as_str().and_then(read_time).map(|(t, precision)|
+            json!({"utc": t.to_rfc3339(), "precision": precision}))
+    } else { None };
+    Ok(json!({"status": if value.is_some() {"native_provisional"} else {"native_rejected"},
+        "value": value, "temporal": temporal}))
+}
+
+fn ontology_language(input: &serde_json::Value) -> Result<&str, String> {
+    match input.get("ontology_language") {
+        None => Ok("en"), // Explicit product initialization default, never fallback for unsupported input.
+        Some(serde_json::Value::String(s)) if matches!(s.as_str(), "en" | "zh") => Ok(s),
+        _ => Err("unsupported ontology_language: expected en or zh".into()),
+    }
+}
+
 fn native(mode: &str, input: &serde_json::Value) -> Result<serde_json::Value, String> {
     use utopia_extract::{phrase_align as pa, ontology_agent as oa};
+    if mode == "normalize" { return normalize(input); }
+    let language = ontology_language(input)?;
     let rows=input["items"].as_array().ok_or("items required")?;
     let catalog=input["catalog"].as_array().ok_or("catalog required")?;
     let string = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
@@ -46,7 +84,7 @@ fn native(mode: &str, input: &serde_json::Value) -> Result<serde_json::Value, St
         "proposal_prepare"=> {
             let signatures:Vec<_>=items.iter().map(|i|oa::OpenSignature{id:i.id,phrase:i.phrase,subject_class:None,object_class:None,object_is_value:i.object_is_value,statement_count:1,examples:i.examples,quotes:i.quotes}).collect();
             let glossary=oa::Glossary{classes:vec![],others:vec![],properties:catalog.iter().zip(&descriptions).map(|(c,d)|(c["id"].as_str().unwrap(),c["id"].as_str().unwrap(),c["kind"].as_str().unwrap_or("relation"),vec![],vec![],d.as_str())).collect()};
-            Ok(serde_json::to_value(oa::build_proposal_messages(&signatures,&[],&glossary,&[],"en")).unwrap())
+            Ok(serde_json::to_value(oa::build_proposal_messages(&signatures,&[],&glossary,&[],language)).unwrap())
         },
         "proposal_parse"=> {
             let ids=items.iter().map(|i|i.id).collect();
@@ -71,6 +109,42 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn proposal_language_is_explicit_and_does_not_change_source_quotes() {
+        let mut input=serde_json::json!({"items":[{"id":0,"phrase":"数量","examples":["设备 重量"],"quotes":["Вес 5 кг; weight 5 kg; 重量5公斤"]}],"catalog":[]});
+        let english=native("proposal_prepare", &input).unwrap();
+        assert!(english[0]["content"].as_str().unwrap().contains("definition in English"));
+        input["ontology_language"]=serde_json::json!("zh");
+        let chinese=native("proposal_prepare", &input).unwrap();
+        assert!(chinese[0]["content"].as_str().unwrap().contains("definition in Chinese"));
+        assert_eq!(english[1],chinese[1]);
+        assert!(chinese[1]["content"].as_str().unwrap().contains("Вес 5 кг; weight 5 kg; 重量5公斤"));
+        input["ontology_language"]=serde_json::json!("ru");
+        assert!(native("proposal_prepare", &input).is_err());
+        input["ontology_language"]=serde_json::json!(17);
+        assert!(native("proposal_prepare", &input).is_err());
+    }
+    #[test]
+    fn typed_native_results_are_provisional_and_never_fallback_after_rejection() {
+        let input=serde_json::json!({"datatype":"number","declared_unit":"USD million","raw":"$5 billion"});
+        let out=normalize(&input).unwrap();
+        assert_eq!(out["status"],"native_provisional");
+        assert_eq!(out["value"].as_f64(),Some(5000.0));
+        let mut mismatch=input.clone(); mismatch["raw"]=serde_json::json!("€30 million");
+        let out=normalize(&mismatch).unwrap();
+        assert_eq!(out["status"],"native_rejected"); assert!(out["value"].is_null());
+    }
+    #[test]
+    fn native_temporal_precision_is_provisional_and_input_types_are_validated() {
+        let month=normalize(&serde_json::json!({"datatype":"date","raw":"Sept. 2020"})).unwrap();
+        assert_eq!(month["value"],"2020-09"); assert_eq!(month["temporal"]["precision"],"month");
+        let clock=normalize(&serde_json::json!({"datatype":"date","raw":"2025-09-30 14:32"})).unwrap();
+        assert_eq!(clock["temporal"]["precision"],"day"); // Atlas must not promote this provisional value to a factual instant.
+        assert_eq!(clock["status"],"native_provisional");
+        assert!(normalize(&serde_json::json!({"datatype":"bogus","raw":"5"})).is_err());
+        assert!(normalize(&serde_json::json!({"datatype":"number","declared_unit":17,"raw":"5"})).is_err());
+        assert!(normalize(&serde_json::json!({"datatype":"number"})).is_err());
+    }
     #[test]
     fn native_alignment_rejects_unknown_keys_and_preserves_direction() {
         let input=serde_json::json!({"items":[{"id":0,"phrase":"is supported by","examples":["Claim is supported by Report"],"quotes":["Report supports Claim"]}],"catalog":[{"id":"supports","definition":"Evidence supports claim","subject_role":"evidence","object_role":"claim"}],"response":"{\"b\":[[0,\"supports\",\"reverse\"]]}"});

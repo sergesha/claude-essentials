@@ -7,7 +7,7 @@
   },
   "utopia_extract": {
     "repository": "https://github.com/deeplethe/utopia",
-    "revision": "4fec6cb5108895288405e1ffdabae63b76579f3a",
+    "revision": "1f0de34c249f7897cde465592f6953335eda556c",
     "integration": "external Cargo dependency; no copied extractor implementation"
   },
   "vectorlink": {
