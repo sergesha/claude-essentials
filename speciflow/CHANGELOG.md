@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.9](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.8...speciflow-v0.8.9) (2026-12-17)
+
+
+### Bug Fixes
+
+* correct SpeciFlow storage and Tech Radar collection ([88235b6](https://github.com/sergesha/claude-essentials/commit/88235b66656b7d3ad02bcf8e507410cc894d89f0))
+* **speciflow:** isolate project discovery and recognize read-only references ([9bb452a](https://github.com/sergesha/claude-essentials/commit/9bb452afda55719f5ef110a331e9b22fe1cccef3))
+
 ## [0.8.8](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.7...speciflow-v0.8.8) (2026-12-08)
 
 
