@@ -108,9 +108,14 @@ withdrawal of the last route the current contribution is removed.
 ## Lifecycle
 
 Each execution's native raw files and diagnostics stay in the supplied isolated
-attempt workspace. Reconciliation uses only the selected source snapshot's rows,
-content-addressed original bytes/envelopes and checkpoints; it has no live or
-mutable provider state dependency. An unresolved state is not an accepted
+attempt workspace. The selected snapshot supplies rows, originals and checkpoints.
+Under the Atlas writer lock, native intake also records the highest disputed
+numeric revision per project, configured route and item in private
+`capture-disputes/` files beside the Atlas repository. Preserve this local
+directory across restarts. These rejection records are outside published
+snapshots. A complete retry must reach a strictly newer item revision before
+its checkpoint can advance. Replaying disputed history before that correction
+is allowed. A partial delivery cannot resolve a dispute. An unresolved state is not an accepted
 knowledge record. Connector acquisition and reconciliation alone do not publish
 or approve any content; the existing source, Wiki, extraction, candidate review
 and publication lifecycle governs any resulting contribution.

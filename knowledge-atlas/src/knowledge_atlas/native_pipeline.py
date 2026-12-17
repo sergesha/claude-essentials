@@ -160,7 +160,8 @@ def execute_native(payload):
                     workspace=evidence/'capture',previous_routes=retained.get('routes',()),
                     driver=_assets()/'openwiki-capture.mjs'))
         prepared=assemble_sources(previous,data.get('sources', []),data.get('remove_source_ids', []),batches,
-            project_id=request.atlas_id,selected=selected,recorded_at=recorded_at,evidence=evidence)
+            project_id=request.atlas_id,selected=selected,recorded_at=recorded_at,evidence=evidence,
+            dispute_dir=store.base/'capture-disputes')
     elif request.action == 'type.decide':
         if any(not isinstance(data.get(key), str) or not data[key].strip()
                for key in ('candidate','decision_id','action','actor','reason')):
