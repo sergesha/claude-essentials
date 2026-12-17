@@ -13,12 +13,21 @@ FIELDS = ("version", "project_identity", "project_key")
 
 def project_identity(project: Path) -> Path:
     project = project.expanduser().resolve(strict=True)
+    env = {k: v for k, v in os.environ.items() if k not in {
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES",
+        "GIT_OBJECT_DIRECTORY", "GIT_INDEX_FILE", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    }}
+    env["LC_ALL"] = "C"
     run = subprocess.run(
         ["git", "-C", str(project), "rev-parse", "--git-common-dir"],
-        check=False, capture_output=True, text=True,
+        check=False, capture_output=True, text=True, env=env,
     )
     if run.returncode != 0:
-        return project
+        # Git uses 128 for both absent and broken repositories.
+        if (run.returncode == 128 and run.stderr.startswith("fatal: not a git repository ")
+                and not any(os.path.lexists(parent / ".git") for parent in (project, *project.parents))):
+            return project
+        raise RuntimeError(run.stderr.strip() or "Git repository discovery failed")
     common = Path(run.stdout.strip())
     return (project / common if not common.is_absolute() else common).resolve(strict=True)
 
