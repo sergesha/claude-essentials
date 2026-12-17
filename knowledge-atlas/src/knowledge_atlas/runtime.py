@@ -217,6 +217,22 @@ def _openwiki_inventory(root: Path) -> dict:
     return result
 
 
+def _audit_packages(log):
+    """Expose package names and remediation ranges without dumping build logs."""
+    lines = log.read_text(encoding='utf-8', errors='replace').splitlines()
+    for i in reversed(range(len(lines))):
+        if lines[i].startswith('{"component"') and '"audit"' in lines[i]:
+            try:
+                report = json.loads(chr(10).join(lines[i+1:]))
+                return sorted({(entry['module_name'], entry.get('patched_versions') or 'unknown')
+                               for entry in report.get('advisories', {}).values()} |
+                              {(name, str(entry.get('range', 'unknown')))
+                               for name, entry in report.get('vulnerabilities', {}).items()})
+            except (ValueError, AttributeError, KeyError, TypeError):
+                break
+    return []
+
+
 def _prepare_openwiki(root, pin, target, run, environment):
     """Acquire an exact Node and pnpm, apply the frozen production lock."""
     import tarfile
@@ -301,7 +317,10 @@ def _build_runtime(config: RuntimeConfig, *, image_revision: str | None = None) 
             output.flush()
             result = subprocess.run(list(map(str, argv)), cwd=cwd, env=environment, stdout=output, stderr=subprocess.STDOUT)
         if result.returncode:
-            raise RuntimeMismatch(component, 'build_failed', f'exit {result.returncode}; retained log: {component_log}')
+            summary = ''
+            if component == 'openwiki' and 'audit' in argv:
+                summary = ' audit packages=' + json.dumps(_audit_packages(component_log))
+            raise RuntimeMismatch(component, 'build_failed', f'exit {result.returncode}{summary}; retained log: {component_log}')
 
     def clone(name, url, revision, destination):
         if image_revision:
