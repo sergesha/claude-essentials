@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.2](https://github.com/sergesha/claude-essentials/compare/tech-radar-v0.7.1...tech-radar-v0.7.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* correct SpeciFlow storage and Tech Radar collection ([88235b6](https://github.com/sergesha/claude-essentials/commit/88235b66656b7d3ad02bcf8e507410cc894d89f0))
+* **tech-radar:** isolate scoring batches and retain corrected reports ([516264e](https://github.com/sergesha/claude-essentials/commit/516264e673ef7797d91e6c7c688bbb2460016a72))
+
 ## [0.7.1](https://github.com/sergesha/claude-essentials/compare/tech-radar-v0.7.0...tech-radar-v0.7.1) (2026-09-13)
 
 
