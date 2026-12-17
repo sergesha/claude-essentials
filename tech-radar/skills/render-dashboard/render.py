@@ -85,7 +85,8 @@ function radar(){
     researchItems(){ return (this.d.research||[]).filter((i)=>this.match(i)); },
     summaries(){ var rs=this.d.radar_summary||{}; if(this.topic!=='all') return (this.topic in rs)?[[this.topic,rs[this.topic]]]:[]; return Object.entries(rs); },
     flashGroups(){
-      var items=[].concat(this.d.radar_hits||[], this.hot).filter(function(i){return i.flash;});
+      var items=[].concat(this.d.radar_hits||[], this.hot, this.d.research||[]).filter(function(i){
+        return i.flash || i.temperature>=4 || (i.stance==='competitor' && i.temperature>=3);});
       var g={}; items.forEach(function(i){ (g[i.topic]=g[i.topic]||[]).push(i); });
       var self=this;
       return Object.keys(g).map(function(s){

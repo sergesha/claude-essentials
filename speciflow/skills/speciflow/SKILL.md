@@ -51,6 +51,9 @@ language, locale and existing examples alone do not establish an exception.
 
 **First action of each SpeciFlow work turn: select the checklist mode from the
 tools actually offered by the host.**
+On first activation, if the host has not supplied this entrypoint, read it
+alone to discover the procedure. Do not bundle project inspection with that
+bootstrap read. Reuse the instructions on continuation.
 - **Native plan tool offered:** create or reconcile the checklist. In Claude use
   `TaskCreate` for new steps and `TaskList` on continuation, then `TaskUpdate`
   for changes. In Codex use its offered plan tool. Obtain the planning result
@@ -58,6 +61,12 @@ tools actually offered by the host.**
 - **No native plan tool offered, or planning call unavailable:** publish the
   current Markdown checklist before any further work tools, including on
   continuation. Select this branch directly when the tool is absent.
+
+For example, without a plan tool, publish the pending reading (ownership,
+scope review and the selected procedures), the requested result and its
+verification before inspecting the project. Update that list at milestones.
+An observer reviewing a supplied trace should state its coverage and distinguish
+missing evidence from observed violations.
 
 Keep required reading separate from requested outcomes. In that checklist
 item list the applicable files/sections from [required reading](#required-reading)

@@ -148,3 +148,21 @@ def test_init_never_creates_planning_or_beads(tmp_path: Path) -> None:
     assert initialized["metadata_status"] == "valid"
     assert not (data_root / "planning").exists()
     assert not (data_root / "beads").exists()
+
+
+def test_repository_selection_ignores_callers_git_environment(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    git("init", a)
+    git("init", b)
+    env = dict(os.environ, GIT_DIR=str(a / ".git"), GIT_COMMON_DIR=str(a / ".git"),
+               GIT_WORK_TREE=str(a))
+    assert result("resolve", b, env=env)["project_identity"] == str(b.resolve() / ".git")
+
+
+def test_corrupt_repository_does_not_initialize_another_identity(tmp_path):
+    git("init", tmp_path)
+    (tmp_path / ".git/config").write_text("[broken\n")
+    base = tmp_path / "storage"
+    run = run_storage("init", tmp_path, "--base", base)
+    assert run.returncode != 0 and run.stderr
+    assert not base.exists()

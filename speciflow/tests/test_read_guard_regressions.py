@@ -263,3 +263,13 @@ def test_grouped_sed_inplace_flag_changes_protected_file(planning):
         subprocess.run(command, cwd=root, shell=True, check=True, capture_output=True)
     assert decision.returncode == 2, decision.stderr
     assert path.read_bytes() == before
+
+
+def test_touch_reference_and_existing_mkdir_parents(planning):
+    root, target = planning
+    for ref in ('-r', '--reference'):
+        silent(invoke(root, 'Bash', {'command': f'touch {ref} {target} draft'}))
+        assert invoke(root, 'Bash', {'command': f'touch {ref} draft {target}'}).returncode == 2
+    parent = target.split('/')[0]
+    silent(invoke(root, 'Bash', {'command': f'mkdir -p {parent} draft'}))
+    assert invoke(root, 'Bash', {'command': f'mkdir -p {parent} {target}/new'}).returncode == 2

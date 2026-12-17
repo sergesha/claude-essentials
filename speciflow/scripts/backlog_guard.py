@@ -321,7 +321,15 @@ def command_targets(words, cwd, doc=None):
         raise ReferenceReplacement
     if name in {'backlog', 'openspec'}:
         return []
-    if name in {'rm', 'rmdir', 'tee', 'touch', 'mkdir'}:
+    if name == 'touch':
+        return operands(args, {'-r', '--reference', '-d', '--date', '-t', '--time'})[0]
+    if name == 'mkdir':
+        paths = operands(args, {'-m', '--mode'})[0]
+        options = args[:args.index('--')] if '--' in args else args
+        if '-p' in options or '--parents' in options:
+            return [path for path in paths if not lexical(path, cwd).is_dir()]
+        return paths
+    if name in {'rm', 'rmdir', 'tee'}:
         return operands(args)[0]
     if name in {'mv', 'cp', 'install'}:
         files, target = operands(args, {'-m', '-o', '-g', '--mode', '--owner', '--group', '-S', '--suffix'})

@@ -85,37 +85,30 @@ searxng-mcp → search(research_query, category="science", time_range="year", la
 listed source that returned nothing for the run. Habr's canonical domain is
 `habr.com` (`habr.ru` redirects there).
 
-### 4. Deduplicate
+### 4. Deduplicate within a topic
 
-Deduplicate results by URL across all queries AND categories for a topic.
-If two results share the same base URL (ignoring query params and
-fragments), keep the one with the longer snippet.
+From the project root, resolve `collection.py` beside this SKILL.md. Prepare
+one JSON array per topic across all queries and categories. Each candidate
+has `topic` (slug), original `url`, `title`, `snippet`, `date` and `tags`
+(an array of topic tags, source, language and date). Include `content_sha256`
+when the original was retrieved. Revisit mutable pages for corrections.
+A snippet alone cannot detect edits outside the snippet.
 
-### 5. Cross-run dedup (seen-URL kv index)
+### 5. Select changed items and prepare score batches
 
-Drop candidates already ingested by ANY previous run before spending tokens
-on them. The corpus-wide index lives in redis kv, one key per topic:
+Run `python3 "<resolved skill directory>/collection.py" prepare < candidates.json`
+once per topic. Use a private per-run directory for temporary inputs and
+keep the working directory at the project root. The returned JSON array
+preserves distinct query IDs and fragments, removes common tracking fields
+for comparison and keeps the longest snippet per identity. It skips unchanged
+fingerprints in committed reports. Count those skips separately from same-run
+duplicates. Ignore legacy permanent seen-URL keys. Older reports without
+fingerprints may be collected once more. Keep report history for deduplication.
 
-```
-redis-memory-mcp → kv_get(key = "tech-radar:seen-urls:{topic-slug}")
-```
-
-The value is a JSON array of normalized URLs stored across all runs; treat a
-missing key as `[]`. Normalize candidate URLs EXACTLY as in step 4 (base URL,
-query params and fragments stripped). A candidate whose normalized URL is in
-the array is skipped entirely — no summary, no `mem_save` — and counted in
-`corpus_duplicates_skipped`. Unseen candidates continue to step 6.
-
-After the topic's candidates are processed, append every newly stored
-normalized URL to the array and write it back:
-
-```
-redis-memory-mcp → kv_set(
-  key = "tech-radar:seen-urls:{topic-slug}",
-  value = "{updated JSON array}",
-  ttl_days = 0
-)
-```
+Carry the returned `fingerprint` into every retained card, including research
+and hot news. Keep `batch` and the returned CSV `tags` for scoring. Serialize
+scheduled runs for the same topic through publication. If an attempt fails,
+retry from its inputs. Do not mark an unreported URL as delivered.
 
 ### 6. Summarize and Classify
 
@@ -143,17 +136,15 @@ approach). If the topic has no `positioning`, skip stance.
 
 ### 7. Store in Redis
 
-Store every result you intend to keep (relevance `medium`/`high` after scoring
-in step 8 — but you may store first and prune `low` from the YAML). Saving first
-is required because the `match` and `temperature` metrics are computed via
-semantic search over stored memory.
+Save each prepared item before scoring. Append classification tags to the
+returned CSV string using commas. Omit missing stance or field values.
+Record the returned memory ID for each save.
 
 ```
 redis-memory-mcp → mem_save(
   text = "{title}\n{summary}\nSource: {url}\nDate: {date}",
   label = "{title}",
-  tags = [topic.redis_tags..., "{source_name}", "{language}", "{date}",
-          "kind-{kind}", "stance-{stance}"],   # research items also add "field-{research_keyword}"
+  tags = "{prepared CSV tags},kind-{kind},stance-{stance},field-{research_keyword}",
   ttl_days = 30
 )
 ```
@@ -169,18 +160,22 @@ Compute cosine similarity of each article against `topic.description`:
 
 ```
 redis-memory-mcp → mem_search(query = "{topic.description}", top_k = 30,
-                              tags = "{topic primary redis_tag}")
+                              tags = "{batch}")
 ```
 
-Read the similarity % reported per result and map it onto the items by ID/URL.
+Query each unique batch separately using only its batch tag (at most 30
+new records). Multiple search tags are alternatives. Verify that all saved
+IDs in each batch returned a score. Retry missing scores before publication.
+If coverage is still incomplete, stop and report the missing IDs. Never
+interpret absence as low relevance. Map similarity percentages by memory ID.
 That percentage is `match`. Derive the relevance bucket from it:
 
 - `high`   — `match` ≥ 70
-- `medium` — `match` 50–69
-- `low`    — `match` < 50  → drop from the YAML (and optionally `mem_delete`)
+- `medium` — `match` 50 to below 70
+- `low`    — `match` < 50  → omit from JSON except research meeting its own floor
 
 **Research items** (`kind: research`, found via the research/theory expansion)
-go into the YAML `research:` list — NOT radar_hits/hot_news. Keep them at a lower
+go into the JSON `research:` list — NOT radar_hits/hot_news. Keep them at a lower
 floor (`match` ≥ 40), since adjacent theory scores lower against a product-oriented
 `topic.description`. Each records which `research_keyword` it matched as `field`.
 
@@ -205,7 +200,7 @@ recency (mentions within the last 7 days count full; older ones decay). Map:
 Temperature is a property of the **theme**, so near-duplicate items about the
 same story share a temperature.
 
-**Flash flag.** Mark any item with `temperature >= 4` as `flash: true` — a theme
+**Flash flag.** Mark any item with `temperature >= 4` or a competitor with `temperature >= 3` as `flash: true` — a theme
 that is bursting across sources right now and must not be missed. `stats.flash`
 counts the **distinct surging themes** (not items), since several flash items
 usually belong to the same hot story.
@@ -219,11 +214,13 @@ by topic slug. Do NOT synthesize a summary for medium-relevance / hot-news items
 
 ### 10. Write the JSON data document
 
-Write `reports/radar-{YYYY-MM-DD-HHMM}.json` (timestamp = run start, UTC; set
-`generated_at` to that instant as a **quoted ISO-8601 string**, e.g.
-`"2026-06-14T08:10:00Z"`). **Never overwrite** an existing file — the timestamp
-makes each run unique. Then refresh the pointer `reports/radar-latest.json` as a
-**copy** of the file just written (the only file overwritten).
+Set `generated_at` to the actual UTC run start as a quoted ISO timestamp.
+Write the completed JSON to a private staging file. From the project root run
+`python3 "<resolved skill directory>/collection.py" publish < completed.json`.
+It prints the immutable report path, including seconds, microseconds and a
+collision counter, and atomically refreshes `reports/radar-latest.json`.
+An exact retry of the same document reuses its existing file. Use immutable
+paths for downstream delivery. The latest copy is for interactive viewing.
 
 JSON is the canonical store. To produce views: run the `render-dashboard` skill
 for HTML. For a human-readable YAML rendering, resolve `export_yaml.py` relative
@@ -249,7 +246,7 @@ See [Data schema](#data-schema) below.
 Print a short summary to chat organized by topic:
 - Radar Hits first (high relevance): title, `kind`, `match`%, `temperature`, link
 - Then medium relevance (hot news)
-- Footer: total scanned, stored, corpus duplicates skipped, time range, and the written YAML path
+- Footer: total scanned, stored, corpus duplicates skipped, time range, and the written JSON path
 - Strip the `==...==` highlight marks for chat (plain text); they are only for
   the HTML renderer. Keep them intact in the YAML.
 
@@ -306,11 +303,11 @@ time_range: week
 stats:
   topics: 1
   scanned: 25
-  corpus_duplicates_skipped: 3         # dropped by the cross-run seen-URL index (step 5)
+  corpus_duplicates_skipped: 3         # unchanged since the last report (step 5)
   stored: 16
   radar_hits: 11
   research: 4
-  flash: 2                           # distinct surging themes (temperature >= 4)
+  flash: 2                           # distinct Flash themes including competitors at temperature 3
   competitors: 1                     # items with stance: competitor
 radar_summary:                       # map: topic-slug -> synthesized summary of that topic's high hits
   a2a-secure-messaging: |
@@ -319,6 +316,7 @@ radar_hits:                          # relevance: high, across all topics (each 
   - title: "..."
     url: "https://..."
     source: "securew2.com"
+    fingerprint: "<copy the prepared SHA-256>"
     date: "2026-06-12"
     topic: "a2a-secure-messaging"
     kind: "standard"                 # optional: kind_secondary
@@ -327,13 +325,14 @@ radar_hits:                          # relevance: high, across all topics (each 
     match: 78                        # %
     relevance: high                  # derived from match
     temperature: 5                   # 1–5
-    flash: true                      # present/true only when temperature >= 4
+    flash: true                      # also true for competitors at temperature 3
     summary: "The ==A2A== protocol ... signed ==Agent Cards== ..."  # ==term== marks 1–3 key spans
 hot_news:                            # relevance: medium, grouped by topic; no summary block
   a2a-secure-messaging:
     - title: "..."
       url: "https://..."
       source: "nokia.com"
+      fingerprint: "<copy the prepared SHA-256>"
       date: "2026-06-10"
       kind: "announcement"
       language: "en"
@@ -345,6 +344,7 @@ research:                            # adjacent theoretical work (papers); kind:
   - title: "..."
     url: "https://arxiv.org/abs/..."
     source: "arxiv.org"
+    fingerprint: "<copy the prepared SHA-256>"
     date: "2026"
     kind: "research"
     field: "zero-knowledge-proofs"   # which research_keyword it matched

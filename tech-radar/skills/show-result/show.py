@@ -32,7 +32,9 @@ REPORTS = Path("reports")
 def parse_stamp(name):
     # radar-2026-06-14-0810.json -> datetime
     s = name.replace("radar-", "").replace(".json", "")
-    for fmt in ("%Y-%m-%d-%H%M", "%Y-%m-%d"):
+    if len(s) == 29 and s[-5] == "-" and s[-4:].isdigit():
+        s = s[:-5]
+    for fmt in ("%Y-%m-%d-%H%M%S-%f", "%Y-%m-%d-%H%M", "%Y-%m-%d"):
         try:
             return datetime.strptime(s, fmt)
         except ValueError:
@@ -74,7 +76,7 @@ def main():
         chosen = min(runs, key=lambda r: abs((r[0] - target).total_seconds()))
         note = f"closest to {date}"
     else:
-        chosen = max(runs, key=lambda r: r[0])
+        chosen = max(runs, key=lambda r: (r[0], r[1].name))
         note = "latest"
     dt, path = chosen
     print(f"# result: {path.name} ({note}), format={fmt}", file=sys.stderr)
