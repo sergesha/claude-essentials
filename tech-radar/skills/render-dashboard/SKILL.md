@@ -64,10 +64,9 @@ shows (all summaries under `All`). With a single topic the bar still renders
 (one tab + its description) and is effectively a no-op.
 
 **🔥 Flash section.** Placed first so a surge is never missed. Take all items
-with `flash: true` (temperature ≥ 4), **group them by theme**, and show one
+with `flash: true`, temperature ≥ 4 or competitor temperature ≥ 3, **group them by theme**, and show one
 representative per surging theme (highest `match`) as a compact, prominent card
-with the flame and a one-line "what's surging". Omit the whole section if no item
-is `flash: true`.
+with the flame and a one-line "what's surging". Omit the whole section if no item qualifies.
 
 ```html
 <!DOCTYPE html>
@@ -81,7 +80,7 @@ is `flash: true`.
 <body class="bg-gray-50 text-gray-900">
   <header><!-- Title, generated_at, stats: topics / scanned / stored / radar_hits --></header>
   <main>
-    <!-- 🔥 Flash: surging themes (flash:true / temperature >= 4), grouped by theme. Omit if none. -->
+    <!-- 🔥 Flash: surging themes (including competitors at temperature 3), grouped by theme. Omit if none. -->
     <section id="flash">
       <h2>🔥 Flash — surging now</h2>
       <!-- One compact card per surging theme: flame, theme name, one-line why, representative link -->
