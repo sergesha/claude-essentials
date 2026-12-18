@@ -3,7 +3,7 @@ FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca
 ENV DEBIAN_FRONTEND=noninteractive UV_PYTHON_INSTALL_DIR=/opt/uv/python
 RUN printf '%s\n' 'path-exclude=/usr/share/man/*' 'path-exclude=/usr/share/info/*' \
         > /etc/dpkg/dpkg.cfg.d/99knowledge-atlas-runtime && \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates git libc6 libc-bin \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates git libc6 libc-bin login passwd \
     libarchive13t64 libatomic1 libedit2 libgmp10 libicu74 libpcre2-8-0 libreadline8t64 libssl3t64 \
     libunwind8 libuuid1 libyaml-0-2 zlib1g && rm -rf /var/lib/apt/lists/*
 
