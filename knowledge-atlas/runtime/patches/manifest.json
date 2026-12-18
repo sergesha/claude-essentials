@@ -31,6 +31,6 @@
   "openwiki": {
     "revision": "543c60f74e4b74a38447eac42f0c0fbd126f1182",
     "patch": "openwiki-main-ws.patch",
-    "sha256": "ef18b966c8787c1d23c087cd48d12872085d59b42b6603c3bb2bdd5d247e799c"
+    "sha256": "9047cba37c4a1d1da608cf16b3ceb491393b95e81217667a600a7ef2b7a76955"
   }
 }

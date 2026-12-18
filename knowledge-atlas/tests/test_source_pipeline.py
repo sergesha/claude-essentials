@@ -80,3 +80,19 @@ def test_explicit_withdrawal_keeps_provider_history_noop_then_new_revision_reins
     fourth=assemble_sources(retained(third),[],[],(batch(revision="2",raw=b"new",previous="1",next_checkpoint="2"),),
                             project_id="project",selected=BASE,recorded_at=TIME,evidence=tmp_path/"d")
     assert fourth.source_records[0]["content"]=="new"
+
+
+def test_failed_attempt_dispute_survives_independent_retry(tmp_path):
+    from knowledge_atlas.core.source_pipeline import assemble_sources
+    def submit(name, *events):
+        first = batch(revision=events[0][0], raw=events[0][1])
+        delivery = CaptureBatch(CaptureResult(first.result.request, "delta", True, "2",
+            tuple(batch(revision=v, raw=b).result.events[0] for v, b in events)), b"delta")
+        return assemble_sources({}, [], [], (delivery,), project_id="project", selected=BASE,
+                                recorded_at=TIME, evidence=tmp_path/name,
+                                dispute_dir=tmp_path/"disputes")
+    with pytest.raises(AtlasError, match="capture_unresolved"):
+        submit("first", ("2", b"A"), ("2", b"B"))
+    with pytest.raises(AtlasError, match="capture_unresolved"):
+        submit("retry", ("2", b"B"))
+    assert submit("fixed", ("3", b"C")).source_records[0]["content"] == "C"

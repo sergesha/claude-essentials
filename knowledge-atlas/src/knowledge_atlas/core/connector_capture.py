@@ -77,7 +77,7 @@ def _effective_temporal(row):
 
 def _same(a, b):
     if _effective_temporal(a['temporal'])!=_effective_temporal(b['temporal']):return False
-    excluded = {'envelope_sha256', 'batch_envelope_sha256', 'blocked', 'blocked_only', 'blocked_order', 'temporal'}
+    excluded = {'envelope_sha256', 'batch_envelope_sha256', 'blocked', 'blocked_only', 'blocked_order', 'disputed_revision', 'temporal'}
     return ({key: value for key, value in a.items() if key not in excluded}
             == {key: value for key, value in b.items() if key not in excluded})
 
@@ -127,7 +127,7 @@ def _validate_row(row, assets):
         raise ValueError('withdrawn route cannot have a current raw asset')
 
 
-def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None):
+def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None, disputes=None):
     """Resolve complete, explicitly ordered route deltas relative to a selected snapshot.
 
     A rejected/partial delta retains raw evidence without changing its checkpoint.
@@ -186,6 +186,10 @@ def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None):
                         if key[0] == route else row) for key,row in rows.items()}
         validated_prior = dict(staged)
         conflicts = set()
+        floors = dict((disputes or {}).get((route, request.configured_route_ref), {}))
+        for key, prior in rows.items():
+            if key[0] == route and 'disputed_revision' in prior:
+                floors[key[1]] = max(floors.get(key[1], -1), int(prior['disputed_revision']))
         affected = {}
         for event in result.events:
             row = _row(batch,event)
@@ -197,16 +201,24 @@ def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None):
             try:
                 if batch.revision_order == 'integer' and not re.fullmatch(r'0|[1-9][0-9]{0,127}',event.revision):
                     raise ValueError('ordering')
+                if batch.revision_order == 'integer' and int(event.revision) <= floors.get(event.item_id, -1):
+                    # A complete delta may replay disputed history before
+                    # delivering the correction. Reject reversed order.
+                    if old is not None and int(old['revision']) > floors[event.item_id]:
+                        raise ValueError('out of order revision')
+                    continue
                 if old is not None:
                     order = _revision_order(batch,event.revision,old['revision'])
-                    if old['logical_source_id'] != row['logical_source_id'] or order < 0:
-                        raise ValueError('identity or revision')
                     if order == 0:
                         if not _same(old,row):
+                            if batch.revision_order == 'integer':
+                                floors[event.item_id] = int(event.revision)
                             raise ValueError('same revision, different evidence')
                         # A replay of one disputed variant cannot settle a
                         # same-revision conflict; require a new revision.
                         continue
+                    if old['logical_source_id'] != row['logical_source_id'] or order < 0:
+                        raise ValueError('identity or revision')
                     if event.operation == 'rename' and not old['active']:
                         raise ValueError('rename requires live item')
                 elif event.operation in ('rename','tombstone'):
@@ -215,6 +227,12 @@ def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None):
                 conflicts.add(key)
                 continue
             staged[key] = row
+        for item, floor in floors.items():
+            key = (route, item)
+            candidate = staged.get(key)
+            if (not candidate or candidate.get('blocked_only') or
+                    not candidate['revision'].isdigit() or int(candidate['revision']) <= floor):
+                conflicts.add(key)
         if (not result.next_checkpoint or result.next_checkpoint == request.previous_checkpoint) and staged != validated_prior:
             conflicts.update(affected)
         if conflicts:
@@ -224,8 +242,12 @@ def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None):
                 # A conflicting delivery cannot advance the current raw version.
                 if old is not None:
                     rows[key] = {**old,'blocked':True}
-                else:
+                elif key in affected:
                     rows[key] = {**affected[key], 'blocked':True, 'blocked_only':True}
+                else:
+                    continue
+                if key[1] in floors:
+                    rows[key]['disputed_revision'] = str(floors[key[1]])
             decisions.append({**detail,'status':'revision_conflict',
                               'item_ids':sorted(key[1] for key in conflicts)})
             continue

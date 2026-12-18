@@ -259,3 +259,11 @@ def test_native_python_hash_lock_matches_project_and_model_pins():
         elif line and not line[0].isspace() and not line.startswith('#'):
             current=Requirement(line.strip().removesuffix('\\').strip()).name.lower()
     assert hashed==requirements.keys()
+
+
+def test_openwiki_audit_summary_omits_unrelated_log_data(tmp_path):
+    from knowledge_atlas import runtime
+    log = tmp_path / "openwiki-prepare.log"
+    log.write_text('private install log\n{"component":"openwiki","argv":["node","pnpm","audit","--prod","--json"]}\n'
+                   '{"advisories":{"1":{"module_name":"example","patched_versions":">=2","title":"private"}}}')
+    assert runtime._audit_packages(log) == [("example", ">=2")]

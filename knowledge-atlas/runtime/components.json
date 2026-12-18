@@ -39,7 +39,7 @@
     "repository": "https://github.com/langchain-ai/openwiki.git",
     "revision": "543c60f74e4b74a38447eac42f0c0fbd126f1182",
     "version": "0.9.0",
-    "lock_sha256": "730e3fd24430439a6994ec863071606f5f61480632f33b19e74c12d07bffac30",
+    "lock_sha256": "9484e6655f1c90d6b9eb9f81b10841874a9ce7fd986fa2070202244988e3a91d",
     "node_version": "26.14.0",
     "pnpm_version": "11.25.0",
     "pnpm_sha256": "33dd0748f27e7916c4f1c8b6943461983e3453b06bbda6312a6280130b4881e5",

@@ -6,6 +6,7 @@ from pathlib import Path
 import uuid
 
 from ..contracts import AtlasError
+from ..atomic import write_private
 from .source_intake import SourceAsset, SourceSet, decode_source, json_value
 from .connector_capture import reconcile_capture
 from .source_render import render_source
@@ -51,7 +52,7 @@ class PreparedSourceSet:
 
 
 def assemble_sources(previous, inputs, removals, batches, *, project_id, selected,
-                     recorded_at, evidence) -> PreparedSourceSet:
+                     recorded_at, evidence, dispute_dir=None) -> PreparedSourceSet:
     """Validate all selected originals and routes before starting Wiki authoring.
 
     The old publication is not mutated; caller persists the new result only as
@@ -93,7 +94,37 @@ def assemble_sources(previous, inputs, removals, batches, *, project_id, selecte
         elif row.get('status')=='source_reinstatement':
             suppressed.discard(row['source_id'])
     prior_connector={(row['route_id'],row['item_id']):row for row in connector_rows}
-    capture=reconcile_capture(batches,routes=connector_rows,checkpoints=checkpoints,raw_assets=assets)
+    # Rejected deltas never enter the selected snapshot. Keep only numeric
+    # conflict floors outside it, under the existing Atlas writer lock.
+    paths = {}
+    disputes = {}
+    for batch in batches:
+        if dispute_dir is None or batch.revision_order != 'integer':
+            continue
+        req = batch.result.request
+        key = (req.route_id, req.configured_route_ref)
+        digest = hashlib.sha256(json.dumps([project_id, *key]).encode()).hexdigest()
+        path = Path(dispute_dir) / (digest + '.json')
+        paths[key] = path
+        if path.exists():
+            floors = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(floors, dict) or any(type(v) is not int or v < 0 for v in floors.values()):
+                raise AtlasError('invalid_source', 'invalid provider conflict history', 422)
+            disputes[key] = floors
+    capture=reconcile_capture(batches,routes=connector_rows,checkpoints=checkpoints,
+                              raw_assets=assets,disputes=disputes)
+    changed = set()
+    for row in capture.routes:
+        key = (row['route_id'], row['configured_route_ref'])
+        if key in paths and 'disputed_revision' in row:
+            floors = disputes.setdefault(key, {})
+            revision = int(row['disputed_revision'])
+            if revision > floors.get(row['item_id'], -1):
+                floors[row['item_id']] = revision
+                changed.add(key)
+    for key in changed:
+        paths[key].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(paths[key], json.dumps(disputes[key], sort_keys=True))
     assets=dict(capture.raw_assets)
     connector_rows=[dict(row) for row in capture.routes]
     decisions.extend(capture.decisions)

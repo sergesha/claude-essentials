@@ -260,3 +260,36 @@ def test_complete_batch_requires_checkpoint():
     req=request('custom-mcp')
     with pytest.raises(ValueError,match='checkpoint'):
         CaptureBatch(CaptureResult(req,'batch',True,None,()),b'{}')
+
+
+@pytest.mark.parametrize("prior", [None, "1"])
+@pytest.mark.parametrize("body", [b"A", b"B"])
+def test_disputed_new_revision_requires_strictly_newer_delivery(prior, body):
+    state = carry(reconcile_capture([batch("a", [event()])])) if prior else {}
+    dispute = [event(revision="2", raw=x) for x in (b"A", b"B")]
+    blocked = reconcile_capture([batch("a", dispute, previous=prior, next="2")], **state)
+    retry = reconcile_capture([batch("a", [event(revision="2", raw=body)],
+                                    previous=prior, next="2")], **carry(blocked))
+    assert retry.unresolved_source_ids == ("shared",)
+    assert retry.checkpoints.get("a") == prior
+    fixed = reconcile_capture([batch("a", [event(revision="3", raw=b"C")],
+                                    previous=prior, next="3")], **carry(retry))
+    assert [source.raw for source in fixed.sources] == [b"C"]
+
+
+def test_disputed_identity_and_complete_recovery_delta():
+    first = event(revision="2", raw=b"A")
+    second = event(revision="2", logical="wrong", raw=b"B")
+    conflict = reconcile_capture([batch("a", [first, second], next="2")])
+    retry = reconcile_capture([batch("a", [first], next="2")], **carry(conflict))
+    assert retry.checkpoints == {}
+    correction = event(revision="3", raw=b"C")
+    resolved = reconcile_capture([batch("a", [first, second, correction], next="3")], **carry(retry))
+    assert [s.raw for s in resolved.sources] == [b"C"]
+    assert resolved.checkpoints == {"a": "3"}
+
+
+def test_unresolved_dispute_cannot_be_skipped_by_empty_delta():
+    result = reconcile_capture([batch("a", [], next="2")], disputes={("a", "a"): {"item": 2}})
+    assert result.checkpoints == {}
+    assert result.decisions[0]["status"] == "revision_conflict"
