@@ -329,7 +329,7 @@ def external_archive_path(context, value):
 
 
 MAX_STAGED_ARCHIVE_BYTES = 1024**3
-_STAGED_ARCHIVE = 'archive-v3.zip'
+_STAGED_ARCHIVE = 'restore-input.zip'
 
 
 @contextmanager

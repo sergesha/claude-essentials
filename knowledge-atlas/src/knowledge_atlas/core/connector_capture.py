@@ -42,6 +42,8 @@ class CaptureBatch:
             raise ValueError('capture requires native raw envelope and declared revision ordering')
         if self.result.complete and not self.result.next_checkpoint:
             raise ValueError('complete capture requires explicit checkpoint')
+        if self.result.request.connector_kind == 'custom-mcp' and self.revision_order != 'integer':
+            raise ValueError('MCP capture requires integer ordering')
         if self.result.request.connector_kind == 'git-repo' and self.revision_order != 'git-ancestor':
             raise ValueError('Git capture requires validated ancestral ordering')
 
@@ -82,11 +84,15 @@ def _same(a, b):
             == {key: value for key, value in b.items() if key not in excluded})
 
 
+def numeric_revision(value):
+    if not isinstance(value, str) or not re.fullmatch(r'0|[1-9][0-9]{0,127}', value):
+        raise ValueError('provider revision is not a declared canonical integer')
+    return int(value)
+
+
 def _revision_order(batch, current, previous):
     if batch.revision_order == 'integer':
-        if any(not re.fullmatch(r'0|[1-9][0-9]{0,127}', v) for v in (current, previous)):
-            raise ValueError('provider revision is not a declared canonical integer')
-        a, b = int(current), int(previous)
+        a, b = numeric_revision(current), numeric_revision(previous)
         return (a > b) - (a < b)
     # The native Git adapter proves commit ancestry against the selected
     # checkpoint before producing events. Individual items can lag that head.
@@ -127,6 +133,35 @@ def _validate_row(row, assets):
         raise ValueError('withdrawn route cannot have a current raw asset')
 
 
+def invalid_bindings(requests, *, routes, checkpoints, decisions=()):
+    """Reject ambiguous selections before making any trusted provider call."""
+    identities = {}
+    owners = {}
+    for row in (*routes, *(d for d in decisions if d.get('status') == 'complete')):
+        kind, ref = row.get('connector_kind'), row.get('configured_route_ref')
+        route = row['route_id']
+        identities.setdefault(route, set()).add((kind, ref))
+        if kind == 'custom-mcp':
+            owners.setdefault(ref, set()).add(route)
+    invalid = set()
+    selected = set()
+    claimed = {}
+    for request in requests:
+        route, kind, ref = request.route_id, request.connector_kind, request.configured_route_ref
+        if (route in selected or route == 'atlas:direct'
+                or request.previous_checkpoint != checkpoints.get(route)
+                or route in identities and identities[route] != {(kind, ref)}
+                or kind == 'custom-mcp' and ref in owners and owners[ref] != {route}):
+            invalid.add(route)
+        elif kind == 'custom-mcp':
+            claimed.setdefault(ref, set()).add(route)
+        selected.add(route)
+    for aliases in claimed.values():
+        if len(aliases) > 1:
+            invalid.update(aliases)
+    return invalid
+
+
 def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None, disputes=None):
     """Resolve complete, explicitly ordered route deltas relative to a selected snapshot.
 
@@ -149,25 +184,19 @@ def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None, 
     prior_active = {row['logical_source_id'] for row in rows.values() if row['active'] and not row.get('blocked_only')}
     decisions = []
     batches = sorted(batches, key=lambda x:x.result.request.route_id)
-    seen = set()
+    if invalid_bindings((batch.result.request for batch in batches), routes=rows.values(), checkpoints=checkpoints):
+        raise ValueError('ambiguous configured route or checkpoint differs from selected identity')
     base = None
     for batch in batches:
         result = batch.result; request = result.request
         route = request.route_id
-        if route in seen:
-            raise ValueError('one provider batch per configured route is required')
-        seen.add(route)
         selected = (request.project_id, request.content_commit)
         if base is not None and base != selected:
             raise ValueError('capture batches must share one selected project and content')
         base = selected
-        if request.previous_checkpoint != checkpoints.get(route):
-            raise ValueError('capture batch does not match selected checkpoint')
-        if any(row['connector_kind'] != request.connector_kind or
-               row['configured_route_ref'] != request.configured_route_ref for key,row in rows.items()
-               if key[0] == route):
-            raise ValueError('configured route no longer matches retained identity')
-        detail = {'route_id':route,'batch_id':result.batch_id,'previous_checkpoint':request.previous_checkpoint,
+        detail = {'route_id':route,'connector_kind':request.connector_kind,
+                  'configured_route_ref':request.configured_route_ref,
+                  'batch_id':result.batch_id,'previous_checkpoint':request.previous_checkpoint,
                   'next_checkpoint':result.next_checkpoint,'envelope_sha256':_sha(batch.raw_envelope)}
         if batch.order_conflict:
             _retain(batch, assets)
@@ -190,6 +219,28 @@ def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None, 
         for key, prior in rows.items():
             if key[0] == route and 'disputed_revision' in prior:
                 floors[key[1]] = max(floors.get(key[1], -1), int(prior['disputed_revision']))
+        # Compare observations independently of whether they can be applied to
+        # the selected identity. A discarded event is still qualified evidence.
+        # Only a previously recorded floor permits replaying disputed history.
+        if batch.revision_order == 'integer':
+            observed = {(item, row['revision']): row for (rid, item), row in rows.items()
+                        if rid == route and not row.get('blocked_only')}
+            last = {}
+            for event in result.events:
+                item = event.item_id
+                try:
+                    revision = numeric_revision(event.revision)
+                except ValueError:
+                    conflicts.add((route, item))
+                    continue
+                if revision < last.get(item, -1):
+                    conflicts.add((route, item))
+                last[item] = revision
+                row = _row(batch, event)
+                prior = observed.setdefault((item, event.revision), row)
+                if revision > floors.get(item, -1) and not _same(prior, row):
+                    floors[item] = revision
+                    conflicts.add((route, item))
         affected = {}
         for event in result.events:
             row = _row(batch,event)
@@ -199,9 +250,7 @@ def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None, 
                 old = None
             affected[key] = row
             try:
-                if batch.revision_order == 'integer' and not re.fullmatch(r'0|[1-9][0-9]{0,127}',event.revision):
-                    raise ValueError('ordering')
-                if batch.revision_order == 'integer' and int(event.revision) <= floors.get(event.item_id, -1):
+                if batch.revision_order == 'integer' and numeric_revision(event.revision) <= floors.get(event.item_id, -1):
                     # A complete delta may replay disputed history before
                     # delivering the correction. Reject reversed order.
                     if old is not None and int(old['revision']) > floors[event.item_id]:
@@ -211,8 +260,6 @@ def reconcile_capture(batches, *, routes=(), checkpoints=None, raw_assets=None, 
                     order = _revision_order(batch,event.revision,old['revision'])
                     if order == 0:
                         if not _same(old,row):
-                            if batch.revision_order == 'integer':
-                                floors[event.item_id] = int(event.revision)
                             raise ValueError('same revision, different evidence')
                         # A replay of one disputed variant cannot settle a
                         # same-revision conflict; require a new revision.

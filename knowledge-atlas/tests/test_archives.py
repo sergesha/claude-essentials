@@ -82,7 +82,7 @@ def with_decisions(portable,tmp_path):
 def test_decision_roundtrip_without_service_db(portable,tmp_path):
     with_decisions(portable,tmp_path)
     path=tmp_path/'atlas.zip'; manifest=archive(portable,path)
-    assert manifest['format']==3
+    assert manifest['format']==4
     assert len(manifest['decisions']['entries'][manifest['root_package_id']])==4
     restored=restore_atlas(path,tmp_path/'restored')
     assert {item['receipt']['action'] for item in decision_inventory(restored)}=={'accept','reject','revise'}
@@ -106,19 +106,32 @@ def test_missing_decision_object_rejected(portable,tmp_path):
     assert not (tmp_path/'restored').exists()
 
 
-@pytest.mark.parametrize('version', [1, 2, 3.0])
-def test_unsupported_archive_is_preserved(portable,tmp_path,version):
-    path=tmp_path/'new.zip';manifest=archive(portable,path)
-    manifest['format']=version
-    legacy=tmp_path/'legacy.zip'
-    with zipfile.ZipFile(path) as source,zipfile.ZipFile(legacy,'w') as target:
-        for name in source.namelist():
-            target.writestr(name,json.dumps(manifest) if name=='archive.json' else source.read(name))
-    original = legacy.read_bytes()
-    with pytest.raises(ValueError, match='unsupported archive format'):
-        restore_atlas(legacy,tmp_path/'restored')
-    assert not (tmp_path/'restored').exists()
-    assert legacy.read_bytes() == original
+@pytest.mark.parametrize('manifest', [
+    '{"format":3}', '{"format":5}', '{"format":4.0}', '{"format":"4"}', '{}',
+    '{"format":3,"format":4}',
+])
+def test_reject_unsupported_format_before_restore(tmp_path, manifest):
+    from knowledge_atlas.contracts import ActionRequest, AtlasError, ServiceContext
+    from knowledge_atlas.operations import database, submit
+
+    path = tmp_path / 'unsupported.zip'
+    with zipfile.ZipFile(path, 'w') as package:
+        package.writestr('archive.json', manifest)
+    original = path.read_bytes()
+    destination = tmp_path / 'unused' / 'atlas'
+    with pytest.raises(ValueError, match='unsupported archive format|duplicate'):
+        restore_atlas(path, destination)
+
+    service = ServiceContext(tmp_path / 'service')
+    request = ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
+                            payload={'archive': str(path), 'path': str(destination)})
+    with pytest.raises(AtlasError, match='invalid_archive'):
+        submit(service, request)
+    with database(service) as db:
+        assert db.execute('SELECT count(*) FROM operations').fetchone()[0] == 0
+    assert not list((service.service_root / 'attempts').iterdir())
+    assert not destination.parent.exists()
+    assert path.read_bytes() == original
 
 
 def test_restore_refuses_existing_destination(portable,tmp_path):
@@ -203,7 +216,7 @@ def test_submitted_restore_freezes_archive_bytes(portable,tmp_path,monkeypatch):
     service=ServiceContext(tmp_path/'service')
     operation=submit(service,request)
     path.write_bytes(b'changed after submission')
-    assert (operation.evidence/'archive-v3.zip').read_bytes()==original
+    assert (operation.evidence/'restore-input.zip').read_bytes()==original
     assert submit(service,request).operation_id==operation.operation_id
     monkeypatch.setattr(archives, 'rebuild_restored', lambda ctx: ActionResult(data={'ready': portable[3]}))
     # An explicit recovery handler can authorize replay when canonical installation
@@ -212,13 +225,13 @@ def test_submitted_restore_freezes_archive_bytes(portable,tmp_path,monkeypatch):
         db.execute("UPDATE operations SET state='interrupted' WHERE operation_id=?", (operation.operation_id,))
     def reconcile(ctx):
         assert not ctx.atlas_path.exists()
-        assert (ctx.previous_evidence / 'archive-v3.zip').read_bytes() == original
+        assert (ctx.previous_evidence / 'restore-input.zip').read_bytes() == original
         return None
     service.recoveries['archive.restore'] = reconcile
     resume(service, operation.operation_id, str(uuid.uuid4()))
     run_next(service)
     assert inspect_operation(service, operation.operation_id).state == 'succeeded'
-    assert not (operation.evidence / 'archive-v3.zip').exists()
+    assert not (operation.evidence / 'restore-input.zip').exists()
     assert path.read_bytes() == b'changed after submission'
 
 
@@ -326,7 +339,7 @@ def test_concurrent_restore_stages_outside_transaction(tmp_path, monkeypatch):
     source = tmp_path / 'exports' / 'fixture.zip'
     source.parent.mkdir()
     with zipfile.ZipFile(source, 'w') as package:
-        package.writestr('archive.json', '{}')
+        package.writestr('archive.json', '{"format":4}')
     service = ServiceContext(tmp_path / 'service')
     with operations.database(service):
         pass
@@ -349,7 +362,7 @@ def test_concurrent_restore_stages_outside_transaction(tmp_path, monkeypatch):
         first, second = pool.map(concurrent_submit, range(2))
     assert first.operation_id == second.operation_id
     assert list((service.service_root / 'attempts').iterdir()) == [first.evidence.parent]
-    assert (first.evidence / 'archive-v3.zip').read_bytes() == source.read_bytes()
+    assert (first.evidence / 'restore-input.zip').read_bytes() == source.read_bytes()
 
 
 def test_restore_staging_quota_and_terminal_cleanup(tmp_path, monkeypatch):
@@ -361,7 +374,7 @@ def test_restore_staging_quota_and_terminal_cleanup(tmp_path, monkeypatch):
 
     path = tmp_path / 'incomplete.zip'
     with zipfile.ZipFile(path, 'w') as package:
-        package.writestr('archive.json', '{}')
+        package.writestr('archive.json', '{"format":4}')
     service = ServiceContext(tmp_path / 'service')
     requests = [ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
                               payload={'archive': str(path), 'path': str(tmp_path / str(i))})
@@ -383,7 +396,7 @@ def test_restore_staging_quota_and_terminal_cleanup(tmp_path, monkeypatch):
     failed = next(result for result in results if result)
     run_next(service)
     assert operations.inspect_operation(service, failed.operation_id).error['code'] == 'invalid_archive'
-    assert not (failed.evidence / 'archive-v3.zip').exists()
+    assert not (failed.evidence / 'restore-input.zip').exists()
     assert (failed.evidence / 'error.json').is_file()
     assert operations.submit(service, requests[results.index(None)]).state == 'queued'
 
@@ -395,7 +408,7 @@ def test_unsupported_restore_resume_preserves_input(tmp_path):
 
     path = tmp_path / 'fixture.zip'
     with zipfile.ZipFile(path, 'w') as package:
-        package.writestr('archive.json', '{}')
+        package.writestr('archive.json', '{"format":4}')
     service = ServiceContext(tmp_path / 'service')
     request = ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
                             payload={'archive': str(path), 'path': str(tmp_path / 'restored')})
@@ -409,7 +422,7 @@ def test_unsupported_restore_resume_preserves_input(tmp_path):
     record = operations.inspect_operation(service, operation.operation_id)
     assert (record.state, record.attempt) == ('interrupted', 1)
     assert not (record.evidence.parent / '2').exists()
-    assert (record.evidence / 'archive-v3.zip').read_bytes() == path.read_bytes()
+    assert (record.evidence / 'restore-input.zip').read_bytes() == path.read_bytes()
 
     # Simulate a resume that an older deployment already queued.
     service.recoveries['archive.restore'] = lambda ctx: None
@@ -417,7 +430,7 @@ def test_unsupported_restore_resume_preserves_input(tmp_path):
     service.recoveries.clear()
     run_next(service)
     assert operations.inspect_operation(service, operation.operation_id).state == 'interrupted'
-    assert (record.evidence / 'archive-v3.zip').read_bytes() == path.read_bytes()
+    assert (record.evidence / 'restore-input.zip').read_bytes() == path.read_bytes()
 
 
 def test_restore_reconciles_retained_inputs_on_start(tmp_path):
@@ -426,7 +439,7 @@ def test_restore_reconciles_retained_inputs_on_start(tmp_path):
 
     path = tmp_path / 'fixture.zip'
     with zipfile.ZipFile(path, 'w') as package:
-        package.writestr('archive.json', '{}')
+        package.writestr('archive.json', '{"format":4}')
     service = ServiceContext(tmp_path / 'service')
     states = ('interrupted', 'succeeded', 'failed')
     inputs = []
@@ -434,10 +447,10 @@ def test_restore_reconciles_retained_inputs_on_start(tmp_path):
         request = ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
                                 payload={'archive': str(path), 'path': str(tmp_path / state)})
         record = operations.submit(service, request)
-        inputs.append(record.evidence / 'archive-v3.zip')
+        inputs.append(record.evidence / 'restore-input.zip')
         with operations.database(service) as db:
             db.execute('UPDATE operations SET state=? WHERE operation_id=?', (state, record.operation_id))
-    orphan = service.service_root / 'attempts' / str(uuid.uuid4()) / '1' / 'archive-v3.zip'
+    orphan = service.service_root / 'attempts' / str(uuid.uuid4()) / '1' / 'restore-input.zip'
     orphan.parent.mkdir(parents=True)
     orphan.write_bytes(path.read_bytes())
 
@@ -756,3 +769,169 @@ def test_native_restore_rebuild_requires_original_attempt_and_project_owner(port
     result = inspect_operation(service, op.operation_id)
     assert result.state == 'succeeded', result.error
     assert result.result.publication == portable[3]
+
+
+def test_capture_transfer_through_worker(portable, tmp_path, monkeypatch):
+    """Ordinary CI runs the same operations with controlled producer and projections."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from integration.capture_transfer import exercise_transfer
+    from knowledge_atlas.contracts import ActionResult
+    from knowledge_atlas.core.archive import rebuild_projections
+
+    runtime = tmp_path / 'runtime'
+    dist = runtime / 'openwiki/dist'
+    for name in ('connectors/registry.js', 'cli/cli.js', 'claims/evidence/repository/resolver.js'):
+        (dist/name).parent.mkdir(parents=True, exist_ok=True)
+        (dist/name).touch()
+    assets = portable[1].parent
+    (assets/'openwiki-capture.mjs').touch()
+
+    @contextmanager
+    def session(_):
+        yield {'runtime': runtime, 'assets': assets, 'graph': SimpleNamespace(url='http://127.0.0.1:1')}
+
+    async def controlled_ingest(store, evidence, sources, *, recorded_at, source_set, previous_commit, **kwargs):
+        if previous_commit:
+            git(store.root, 'checkout', '--detach', previous_commit)
+        wiki = {'sources': sources, 'pages': [], 'references': []}
+        return {'candidate': store.snapshot(wiki, {'entities': [], 'statements': []}, {}, recorded_at=recorded_at,
+                                            source_set=source_set)}
+
+    def project(context, content):
+        return portable[5](content, GitStore(context.atlas_path))
+
+    def rebuild(context):
+        builder = SimpleNamespace(build=lambda oid: project(context, oid))
+        return ActionResult(data=rebuild_projections(GitStore(context.atlas_path), builder))
+
+    monkeypatch.setattr('knowledge_atlas.core.model_config.ConfiguredModels', lambda **kwargs: SimpleNamespace(
+        effective_profile=lambda stage: {}))
+    monkeypatch.setattr('knowledge_atlas.core.ingest.ingest', controlled_ingest)
+    monkeypatch.setattr('knowledge_atlas.actions.decisions.build_projection', project)
+    monkeypatch.setattr('knowledge_atlas.actions.archives.rebuild_restored', rebuild)
+    exercise_transfer(tmp_path, session, monkeypatch, native=False)
+
+
+def test_archive_control_required_even_with_recomputed_outer_inventory(portable, tmp_path):
+    from knowledge_atlas.core import capture_control as control
+    store = portable[0]
+    original = tmp_path/'complete.zip'
+    manifest = archive(portable, original)
+    identity = manifest['root_package_id']
+    oid, empty = control.read_control(store.root, identity)
+    assert empty['known'] and empty['routes'] == {}
+    restored = restore_atlas(original, tmp_path/'known-empty')
+    assert control.read_control(restored.root, identity) == (oid, empty)
+    with zipfile.ZipFile(original) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+
+    def rewrite(case):
+        changed = json.loads(members['archive.json'])
+        if case == 'missing':
+            git(store.root, 'update-ref', '-d', control.CONTROL)
+        elif case == 'wrong-type':
+            git(store.root, 'update-ref', control.CONTROL, git(store.root, 'rev-parse', 'HEAD'))
+        elif case == 'inventory':
+            changed.pop('controls')
+        elif case == 'digest':
+            changed['controls'][identity]['sha256'] = '0'*64
+        else:
+            state = dict(empty)
+            if case == 'wrong-project':
+                state['project_id'] = str(uuid.uuid4())
+            elif case == 'version':
+                state['version'] = 2
+            elif case == 'floor':
+                state['routes'] = {'r': {'configured_route_ref': 'docs', 'floors': {'x': True}}}
+            raw = control._encode(state)
+            if case == 'corrupt':
+                raw = b'{'
+            if case == 'duplicate':
+                raw = b'{"version":1,' + raw[1:]
+            invalid_oid = git(store.root, 'hash-object', '-w', '--stdin', data=raw)
+            git(store.root, 'update-ref', control.CONTROL, invalid_oid)
+            changed['controls'][identity].update(oid=invalid_oid, sha256=hashlib.sha256(raw).hexdigest())
+        bundle = tmp_path / 'rebuilt.bundle'
+        git(store.root, 'bundle', 'create', str(bundle), '--all')
+        body = bundle.read_bytes()
+        changed['sha256']['root.bundle'] = hashlib.sha256(body).hexdigest()
+        path = tmp_path / 'rewritten.zip'
+        with zipfile.ZipFile(path, 'w') as target:
+            for name, data in {**members, 'archive.json': json.dumps(changed), 'root.bundle': body}.items():
+                target.writestr(name, data)
+        git(store.root, 'update-ref', control.CONTROL, oid)
+        return path
+
+    for case in ('missing', 'inventory', 'digest', 'corrupt', 'wrong-project', 'wrong-type',
+                 'version', 'floor', 'duplicate'):
+        with pytest.raises(ValueError):
+            restore_atlas(rewrite(case), tmp_path/'invalid')
+        assert not (tmp_path/'invalid').exists(), case
+
+
+def test_export_requires_existing_control(portable, tmp_path):
+    from knowledge_atlas.core import capture_control as control
+
+    store = portable[0]
+    git(store.root, 'update-ref', '-d', control.CONTROL)
+    path = tmp_path / 'incomplete.zip'
+    with pytest.raises(ValueError, match='missing required admission control'):
+        archive(portable, path)
+    assert not path.exists()
+    assert control.read_control(store.root, store.read(portable[3])['manifest']['package_id'])[0] is None
+
+
+def test_pre_ready_control_backup_and_correction(portable, tmp_path):
+    from knowledge_atlas.actions.archives import restore_archive
+    from knowledge_atlas.contracts import ActionContext, ActionRequest, AtlasError, ServiceContext
+    from test_capture_control import deliver, batch, event, TIME
+    store = GitStore(tmp_path / 'unpublished')
+    first = store.snapshot({'sources': [], 'pages': [], 'references': []}, {'statements': []}, {}, recorded_at=TIME)
+    identity, base = first['package_id'], first['commit']
+    variants = [event(revision='2', raw=x) for x in (b'A', b'B')]
+    with pytest.raises(AtlasError, match='capture_unresolved'):
+        deliver((store, identity, base), batch('a', variants, next='2'))
+    path = tmp_path / 'unpublished.zip'
+    result = export_atlas(store, path, tokenizer=portable[1], formatter=portable[2])
+    assert result['ready'] is None
+    destination = tmp_path / 'restored'
+    request = ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
+                            payload={'path': str(destination), 'archive': str(path)})
+    restored = restore_archive(ActionContext(ServiceContext(tmp_path / 'service'), request,
+                                             destination, tmp_path / 'evidence', {}))
+    assert restored.publication is None and restored.data['status'] == 'unpublished'
+    project = GitStore(destination), identity, base
+    with pytest.raises(AtlasError, match='capture_unresolved'):
+        deliver(project, batch('a', variants[:1], next='2'))
+    assert deliver(project, batch('a', [event(revision='3')], next='3')).source_set.checkpoints == {'a': '3'}
+
+
+def test_same_service_restore_cannot_lower_latest_known_floor(portable, tmp_path):
+    from knowledge_atlas.actions.archives import restore_archive
+    from knowledge_atlas.contracts import ActionContext, ActionRequest, AtlasError, ServiceContext
+    from knowledge_atlas.core.capture_control import recover_control, record_disputes
+    from knowledge_atlas.operations import register_atlas
+    from test_capture_control import deliver, batch, event, TIME
+
+    store = GitStore(tmp_path / 'continuing')
+    first = store.snapshot({'sources': [], 'pages': [], 'references': []}, {'statements': []}, {}, recorded_at=TIME)
+    identity, base = first['package_id'], first['commit']
+    service = ServiceContext(tmp_path / 'continuing-service')
+    register_atlas(service, identity, store.base)
+    path = tmp_path / 'old.zip'
+    export_atlas(store, path, tokenizer=portable[1], formatter=portable[2])
+    record_disputes(store.root, identity, {('a', 'a'): {'item': 2}})
+    latest = store.base.rename(tmp_path / 'offline')
+    destination = tmp_path / 'replacement'
+    request = ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
+                            payload={'path': str(destination), 'archive': str(path)})
+    result = restore_archive(ActionContext(service, request, destination, tmp_path / 'restore-evidence', {}))
+    assert result.data['capture_restricted']
+    project = GitStore(destination), identity, base
+    with pytest.raises(AtlasError, match='capture_restricted'):
+        deliver(project, batch('a', [event(revision='2')], next='2'))
+    recover_control(destination, newer=latest)
+    with pytest.raises(AtlasError, match='capture_unresolved'):
+        deliver(project, batch('a', [event(revision='2')], next='2'))
+    assert deliver(project, batch('a', [event(revision='3')], next='3')).source_set.checkpoints == {'a': '3'}

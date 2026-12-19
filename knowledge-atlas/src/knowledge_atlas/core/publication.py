@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from .git_store import git, package_identity
+from .capture_admission import check_admission, guarded_update
 from .decision_receipts import matching_decision_receipt, validate_attribution
 
 
@@ -102,7 +103,9 @@ class Publications:
             separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
         if digest != profile['profile_id']:
             raise ValueError('profile digest mismatch')
-        review = {**decision, 'candidate_commit': candidate}
+        capture = snapshot.get('source_capture')
+        oid = check_admission(self.store, capture, decision['base_publication'])
+        review = {**decision, 'candidate_commit': candidate, 'control_oid': oid}
         manifest = {**snapshot['manifest'], 'status': 'accepted',
                     'accepted_at': decision['accepted_at'], 'acceptance': review,
                     'profile_id': profile['profile_id']}
@@ -110,7 +113,8 @@ class Publications:
             {'manifest.json': manifest, 'review.json': review, 'embedding-profile.json': profile},
             [candidate], 'Record explicit review decision and accepted content')
         # Keep pending reviewed content reachable even before projections finish.
-        git(self.store.root, 'update-ref', 'refs/poc9/reviews/' + content, content)
+        guarded_update(self.store, capture, decision['base_publication'],
+                       'refs/poc9/reviews/' + content, content, oid)
         return content
 
     @staticmethod
@@ -227,6 +231,8 @@ class Publications:
                     'accepted_at': review['accepted_at'], 'acceptance_channel': review['attribution_channel']}
         if not matching_decision_receipt(self.store, metadata):
             raise ValueError('publication requires its matching acceptance decision')
+        capture = snapshot.get('source_capture')
+        oid = check_admission(self.store, capture, previous)
         receipt = build_projection(content)
         if receipt.get('profile_id') != snapshot['manifest']['profile_id']:
             raise ValueError('projection profile does not match accepted content')
@@ -236,7 +242,7 @@ class Publications:
         result = commit_files(self.store.root, content, {'publication.json': publication}, parents,
                               'Publish consistent accepted atlas slice')
         try:
-            git(self.store.root, 'update-ref', self.ref, result, previous or '0' * len(content))
+            guarded_update(self.store, capture, previous, self.ref, result, oid)
         except ValueError as error:
             # A competing publisher may have won while this projection was built.
             current = self.ready()

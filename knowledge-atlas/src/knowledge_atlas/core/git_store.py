@@ -372,6 +372,13 @@ class GitStore:
         if relations.get("ontology_language",DEFAULT_ONTOLOGY_LANGUAGE)!=selected_language:
             raise ValueError("relation bundle ontology_language differs from selected atlas")
         package_id=_repo(self.root)
+        if not previous_snapshot:
+            from .capture_control import initialize_control
+            initialize_control(self.root, package_id)
+        elif capture:
+            from .capture_admission import check_admission
+            from .publication import Publications
+            check_admission(self, capture, Publications(self).ready())
         # Retain selected independent package pins; only managed contents change.
         modules=dict(previous)
         for kind, path in paths.items():

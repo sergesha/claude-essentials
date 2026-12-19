@@ -86,6 +86,10 @@ def test_nested_receipt_export_without_current_child_ready(service, portable, tm
     for copy, wrapper in copies:
         git(copy.root, 'update-ref', '-d', 'refs/fixture/selected')
         git(copy.root, 'update-ref', '-d', 'refs/poc9/retained/publications/' + wrapper)
+    from knowledge_atlas.core.capture_control import record_disputes, read_control, floors_for
+    leaf_id = identity(leaf)
+    for index, (copy, _) in enumerate(copies):
+        record_disputes(copy.root, leaf_id, {('route', 'docs'): {'a': 2 + index, 'b': 5 - index}})
     leaf.base.rename(tmp_path / 'original-leaf-unavailable')
     store = project_store(service, parent.base)
     archive = tmp_path / 'portable.zip'
@@ -95,6 +99,8 @@ def test_nested_receipt_export_without_current_child_ready(service, portable, tm
     shared, = [node for node in restored.closure(ready) if 'left/leaf' in node['mounts']]
     assert {r['mount']: r['publication'] for r in shared['inclusions']} == {'left/leaf': first, 'right/leaf': second}
     saved_decisions = decision_inventory(restored.at_repository(shared['path']))
+    assert floors_for(read_control(shared['path'], leaf_id)[1], 'route', 'docs') == {'a': 3, 'b': 5}
+    assert read_control(restored.root, identity(parent))[1]['routes'] == {}
     assert {entry['ref'] for entry in saved_decisions} == set(decisions)
     for wrapper in (first, second):
         assert git(shared['path'], 'rev-parse', 'refs/poc9/retained/publications/' + wrapper) == wrapper

@@ -144,3 +144,28 @@ def _check_archive(config):
     assert pubs.ready()==ready
     print(json.dumps({'publications': rebuilt['publications'], 'bindings': config['bindings'],
                       'document_inference_calls': 0, 'final_bridge_stats': stats()}))
+
+
+def test_native_capture_control_roundtrip(runtime_configuration, native_graph_session, tmp_path, monkeypatch):
+    """Real MCP adapter, OpenWiki, Utopia and fresh native projection recovery."""
+    from functools import partial
+    from .capture_transfer import exercise_transfer
+    from .test_source_runtime import author_native
+
+    class LocalAuthor:
+        def __init__(self, **kwargs):
+            pass
+
+        def effective_profile(self, stage):
+            return {'model': 'deterministic-native-boundary-fixture', 'stage': stage}
+
+        def __call__(self, request):
+            assert request['operation'] == 'open'
+            return {'e': [], 's': [], 'n': [], 't': []}
+
+        async def wiki(self, request):
+            return await author_native(request, title='Observations')
+
+    monkeypatch.setattr('knowledge_atlas.core.model_config.ConfiguredModels', LocalAuthor)
+    config = {'runtime_root': runtime_configuration['runtime_root']}
+    exercise_transfer(tmp_path, partial(native_graph_session, config), monkeypatch, native=True)
