@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3](https://github.com/sergesha/claude-essentials/compare/tech-radar-v0.7.2...tech-radar-v0.7.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **knowledge-atlas:** retain disputed revisions across retries and update runtime dependencies ([#193](https://github.com/sergesha/claude-essentials/issues/193)) ([3f74afe](https://github.com/sergesha/claude-essentials/commit/3f74afe541ec083d1f866451883e1ab4b08bb429))
+
 ## [0.7.2](https://github.com/sergesha/claude-essentials/compare/tech-radar-v0.7.1...tech-radar-v0.7.2) (2026-12-17)
 
 
