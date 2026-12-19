@@ -158,11 +158,9 @@ def execute_native(payload):
                                 decisions=retained.get('decisions', ()), checkpoints=retained.get('checkpoints', {})):
                 raise AtlasError('invalid_request', 'ambiguous or reconfigured capture route', 400)
             dist=_native_dist(openwiki_root)
-            from .core.capture_control import floors_for, migrate
+            from .core.capture_control import floors_for, read_control
             from .core.source_pipeline import reconcile_selected
-            bindings = [(key, route['configured_route_ref']) for key, route in routes.items()
-                        if route.get('connector_kind') == 'custom-mcp']
-            _, control = migrate(store.root, request.atlas_id, bindings)
+            _, control = read_control(store.root, request.atlas_id)
             for selection in selections:
                 if selection.connector_kind == 'custom-mcp':
                     floors_for(control, selection.route_id, selection.configured_route_ref)

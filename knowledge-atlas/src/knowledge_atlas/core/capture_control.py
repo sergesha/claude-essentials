@@ -1,11 +1,9 @@
 """One monotonic admission snapshot per Atlas. Call writers under AtlasLock."""
 from copy import deepcopy
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 
 from ..contracts import AtlasError, require_canonical_uuid
 from .git_store import git, package_identity
@@ -17,7 +15,7 @@ _DURABLE = ('-c', 'core.fsync=loose-object,reference', '-c', 'core.fsyncMethod=f
 
 def _empty(identity, *, known):
     return {'version': VERSION, 'project_id': identity, 'known': known,
-            'routes': {}, 'legacy': {}, 'rebaseline': None}
+            'routes': {}}
 
 
 def _encode(state):
@@ -47,7 +45,7 @@ def validate(state, identity):
     if (not isinstance(state, dict) or state.keys() != _empty(identity, known=False).keys()
             or type(state['version']) is not int or state['version'] != VERSION
             or state['project_id'] != identity or type(state['known']) is not bool
-            or not isinstance(state['routes'], dict) or not isinstance(state['legacy'], dict)):
+            or not isinstance(state['routes'], dict)):
         raise ValueError('invalid admission control schema or project')
     refs = set()
     for route, scope in state['routes'].items():
@@ -57,16 +55,6 @@ def validate(state, identity):
             raise ValueError('invalid or ambiguous admission control route')
         refs.add(scope['configured_route_ref'])
         _validate_floors(scope['floors'])
-    for fingerprint, floors in state['legacy'].items():
-        if not re.fullmatch('[0-9a-f]{64}', fingerprint):
-            raise ValueError('invalid legacy admission control key')
-        _validate_floors(floors)
-    attribution = state['rebaseline']
-    if attribution is not None and (
-            not isinstance(attribution, dict) or attribution.keys() != {'actor', 'reason', 'at'}
-            or not all(map(_name, attribution.values()))
-            or datetime.fromisoformat(attribution['at']).tzinfo is None):
-        raise ValueError('invalid admission control attribution')
 
 
 def _oid(repo):
@@ -126,9 +114,11 @@ def initialize_control(repo, identity):
     return _write(repo, identity, None, _empty(identity, known=True))
 
 
-def _update(repo, identity, change):
+def _update(repo, identity, change, *, recovery=False):
     for _ in range(5):
         oid, state = read_control(repo, identity)
+        if not oid and not recovery:
+            raise ValueError('missing required admission control')
         updated = deepcopy(state)
         change(updated)
         if oid and updated == state:
@@ -172,48 +162,6 @@ def merge_controls(target, other):
     target['known'] &= other['known']
     for route, scope in other['routes'].items():
         _add(target, route, scope['configured_route_ref'], scope['floors'])
-    for key, floors in other['legacy'].items():
-        _merge(target['legacy'].setdefault(key, {}), floors)
-    if other['rebaseline'] and (not target['rebaseline'] or
-            other['rebaseline']['at'] > target['rebaseline']['at']):
-        target['rebaseline'] = other['rebaseline']
-
-
-def _legacy(directory):
-    if directory.is_symlink():
-        raise ValueError('invalid legacy admission control directory')
-    if not directory.exists():
-        return {}
-    result = {}
-    for path in directory.iterdir():
-        if (path.is_symlink() or not path.is_file() or not re.fullmatch('[0-9a-f]{64}[.]json', path.name)):
-            raise ValueError('unrecognized legacy admission control file')
-        floors = json.loads(path.read_bytes(), object_pairs_hook=_unique)
-        _validate_floors(floors)
-        result[path.stem] = floors
-    return result
-
-
-def _resolve(state, bindings):
-    for route, ref in bindings:
-        raw = json.dumps([state['project_id'], route, ref]).encode()
-        key = hashlib.sha256(raw).hexdigest()
-        if key in state['legacy']:
-            _add(state, route, ref, state['legacy'].pop(key))
-
-
-def migrate(repo, identity, bindings=()):
-    """Import sidecars by exact fingerprint. Keep originals for crash-safe replay."""
-    directory = repo.parent / 'capture-disputes'
-    legacy = _legacy(directory) if repo.name == 'atlas' else {}
-
-    def change(state):
-        for key, floors in legacy.items():
-            _merge(state['legacy'].setdefault(key, {}), floors)
-        existing = [(r, s['configured_route_ref']) for r, s in state['routes'].items()]
-        _resolve(state, [*existing, *bindings])
-
-    return _update(repo, identity, change)
 
 
 def record_disputes(repo, identity, updates):
@@ -224,45 +172,33 @@ def record_disputes(repo, identity, updates):
 
 
 def floors_for(state, route, ref):
-    if not state['known'] or state['legacy']:
-        raise AtlasError('capture_restricted', 'recover or rebaseline numeric admission controls', 409)
+    if not state['known']:
+        raise AtlasError('capture_restricted', 'recover numeric admission controls from a trusted copy', 409)
     try:
         return _scope(state, route, ref) or {}
     except ValueError as error:
         raise AtlasError('capture_restricted', str(error), 409) from error
 
 
-def recover_control(base, *, actor, reason, bindings=(), newer=None):
-    """Offline operator attestation after checking continuity and backup age."""
-    from contextlib import ExitStack
+def recover_control(base, *, newer):
+    """Resume from an operator-verified current copy without lowering any local floor."""
     from ..locks import AtlasLock
 
-    if not _name(actor) or not _name(reason):
-        raise ValueError('operator and recovery reason required')
-    base = Path(base).resolve()
-    with ExitStack() as locks:
-        locks.enter_context(AtlasLock(base))
-        repo = base / 'atlas'
+    base, newer = Path(base).resolve(), Path(newer).resolve()
+    with AtlasLock(base), AtlasLock(newer):
+        repo, source = base / 'atlas', newer / 'atlas'
         identity = package_identity(repo, 'HEAD')
-        migrate(repo, identity, bindings)
-        incoming = None
-        if newer is not None:
-            source = Path(newer).resolve()
-            locks.enter_context(AtlasLock(source))
-            if package_identity(source / 'atlas', 'HEAD') != identity:
-                raise ValueError('different Atlas project')
-            _, incoming = migrate(source / 'atlas', identity, bindings)
+        if package_identity(source, 'HEAD') != identity:
+            raise ValueError('different Atlas project')
+        _, incoming = read_control(source, identity)
+        if not incoming['known']:
+            raise ValueError('recovery requires a known admission control')
 
         def change(state):
-            if incoming:
-                merge_controls(state, incoming)
-            _resolve(state, bindings)
-            if state['legacy']:
-                raise ValueError('unmapped legacy floors require trusted route bindings')
+            merge_controls(state, incoming)
             state['known'] = True
-            state['rebaseline'] = {'actor': actor, 'reason': reason,
-                                   'at': datetime.now(timezone.utc).isoformat()}
-        return _update(repo, identity, change)[0]
+
+        return _update(repo, identity, change, recovery=True)[0]
 
 
 def inventory(repo, identity):
@@ -271,7 +207,7 @@ def inventory(repo, identity):
         raise ValueError('missing required admission control')
     return {'version': VERSION, 'project_id': identity, 'ref': CONTROL, 'oid': oid,
             'sha256': hashlib.sha256(_encode(state)).hexdigest(),
-            'restricted': not state['known'] or bool(state['legacy'])}
+            'restricted': not state['known']}
 
 
 def merge_copies(mirror, identity, copies):

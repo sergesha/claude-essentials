@@ -1,7 +1,5 @@
 """Control durability and transition checks against real Git refs."""
 from dataclasses import replace
-import hashlib
-import json
 import shutil
 import uuid
 
@@ -102,42 +100,51 @@ def test_stale_update_and_compatible_copy_merge(project, tmp_path, monkeypatch):
     shutil.copytree(store.base, copy)
     control.record_disputes(copy / 'atlas', identity, {('r', 'docs'): {'item': 7}})
     control.record_disputes(store.root, identity, {('r', 'docs'): {'x': 8}})
-    control.recover_control(store.base, newer=copy, actor='Operator', reason='Continuing project')
+    control.recover_control(store.base, newer=copy)
     _, state = control.read_control(store.root, identity)
     assert control.floors_for(state, 'r', 'docs') == {'item': 7, 'x': 8}
 
 
-def test_missing_unknown_legacy_and_interrupted_migration(project, monkeypatch):
+def test_missing_control_requires_known_copy(project, tmp_path):
     store, identity, _ = project
-    assert control.read_control(store.root, identity)[1]['known']
+    control.record_disputes(store.root, identity, {('a', 'a'): {'item': 2}})
+    current = tmp_path / 'current'
+    shutil.copytree(store.base, current)
     git(store.root, 'update-ref', '-d', control.CONTROL)
     with pytest.raises(AtlasError, match='capture_restricted'):
         deliver(project, batch('a', []))
-    directory = store.base / 'capture-disputes'
-    directory.mkdir()
-    def key(route):
-        return hashlib.sha256(json.dumps([identity, route, route]).encode()).hexdigest()
-    for route in 'ab':
-        (directory / (key(route) + '.json')).write_text('{"item":2}')
-    original = control._write
-    def fail(*args):
-        original(*args)
-        raise OSError('interrupted')
-    with monkeypatch.context() as patch:
-        patch.setattr(control, '_write', fail)
-        with pytest.raises(OSError):
-            control.migrate(store.root, identity, [('a', 'a')])
-    migrated = control.migrate(store.root, identity, [('a', 'a')])
-    assert migrated == control.migrate(store.root, identity)
-    assert migrated[1]['legacy'] == {key('b'): {'item': 2}}
-    assert len(list(directory.iterdir())) == 2
-    with pytest.raises(ValueError, match='unmapped'):
-        control.recover_control(store.base, actor='Operator', reason='Legacy recovery')
-    control.recover_control(store.base, actor='Operator', reason='Verified history', bindings=[('b', 'b')])
-    _, state = control.migrate(store.root, identity)
-    assert state['rebaseline']['actor'] == 'Operator'
-    for route in 'ab':
-        assert control.floors_for(state, route, route) == {'item': 2}
+    assert admission_status(store, identity, None)['restricted']
+    assert control.read_control(store.root, identity)[0] is None
+    with pytest.raises(ValueError, match='known admission control'):
+        control.recover_control(current, newer=store.base)
+    control.recover_control(store.base, newer=current)
+    assert control.floors_for(control.read_control(store.root, identity)[1], 'a', 'a') == {'item': 2}
+    control.mark_restricted(current / 'atlas', identity)
+    with pytest.raises(ValueError, match='known admission control'):
+        control.recover_control(store.base, newer=current)
+
+
+def test_missing_control_allows_unrelated_review_without_repair(project, tmp_path, monkeypatch):
+    store, identity, selected = project
+    git(store.root, 'update-ref', '-d', control.CONTROL)
+    monkeypatch.setattr('knowledge_atlas.actions.decisions.build_projection', lambda _, oid: projection(oid))
+    result = decide_candidate(context_for(tmp_path, store, selected, 'accept'))
+    assert result.publication
+    assert control.read_control(store.root, identity)[0] is None
+    assert admission_status(store, identity, result.publication)['restricted']
+
+
+def test_checkpoint_cannot_borrow_later_route_identity(project):
+    from knowledge_atlas.core.capture_admission import check_admission
+    from knowledge_atlas.core.connector_capture import invalid_bindings
+
+    request = batch('a', [], previous='1', next='2').result.request
+    checkpoint = {'status': 'complete', 'route_id': 'a'}
+    assert invalid_bindings([request], routes=[], checkpoints={'a': '1'}, decisions=[checkpoint]) == {'a'}
+    later = {**checkpoint, 'connector_kind': 'custom-mcp', 'configured_route_ref': 'a'}
+    capture = {'canonical': [], 'routes': [], 'decisions': [checkpoint, later], 'checkpoints': {'a': '2'}}
+    with pytest.raises(AtlasError, match='capture_restricted'):
+        check_admission(project[0], capture, None)
 
 
 @pytest.mark.parametrize('events', [[], [event(revision='2')]])

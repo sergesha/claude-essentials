@@ -6,7 +6,8 @@ and an unused destination `path`. Both are durable worker operations. Submission
 retains a private copy of restore input bytes in attempt evidence. Use a regular
 file with a single hard link outside service and atlas directories, for example `/data/exports/atlas.zip`
 in Docker. Keep the compressed file within 512 MiB. The service checks the ZIP
-directory and requires an `archive.json` entry before accepting a restore. Queued,
+directory and requires integer `format: 4` in `archive.json` before queuing a restore.
+The worker repeats this check before creating the destination. Queued,
 running and interrupted restores share a 1 GiB staging budget. When the budget
 is full, submission returns HTTP 507 (`archive_staging_full`). A worker deletes
 its private input after success or failure and retains the operation record,
@@ -77,7 +78,7 @@ service returns HTTP 409 (`unsafe_resume`) and preserves the original attempt
 and staged input. Inspect the canonical result before starting a fresh restore.
 If interrupted inputs fill the staging budget,
 confirm the operation is interrupted, preserve a copy of the input outside
-the service, and remove only that operation's staged `archive-v3.zip` before
+the service, and remove only that operation's staged `restore-input.zip` before
 submitting the fresh restore.
 
 The prepared runtime must have the pinned tokenizer, formatter, native graph
@@ -100,49 +101,36 @@ source repositories before recovery. Recovery uses a fresh graph database
 and the restored vector cache, verifies both publication slices, checks zero document
 inference during replay, and runs one fresh query inference.
 
-## Upgrade and continuation
+## Continuing a restored project
 
-1. Stop older writers before upgrading. They ignore the new ref and can
-   admit disputed content. Do not downgrade a protected project. Preserve
-   legacy `capture-disputes/` files with the project during the upgrade.
-2. New projects start with an explicit known-empty control. Missing control
-   history and format-3 restores are restricted for MCP admission. Historical
-   reads, projection recovery and unrelated direct updates remain available.
-   On writer access Atlas imports valid legacy maps under lock, matching the
-   original SHA-256 of JSON `[project_id, route_id, configured_route_ref]`
-   against trusted bindings. Unmatched fingerprints and their complete floors
-   remain in the control. Repeated imports take maxima and keep original files
-   intact. An absent directory provides no evidence of an empty history.
-3. Before continuing an identity, establish which copy has the latest controls.
-   A complete backup is authoritative only at its cut. An older archive cannot
-   know about subsequent conflicts elsewhere. Keep the restored service offline
-   until current controls have been merged or an operator has explicitly
-   accepted the recovery point. Restoring a UUID already registered with this
-   service sets `capture_restricted` even if the old directory is gone. A fresh
-   service has no registry evidence of later writes and resumes at the archive
-   cut. The recovery function below takes both writer locks, checks the UUID,
-   joins compatible maxima and records the operator,
-   UTC time and reason. Supply verified bindings for all unknown fingerprints.
-   If there is no newer copy, omit `newer` only for a deliberate rebaseline.
-   The function never removes known floors or guesses an unknown binding.
+Atlas creates an explicit empty control when it creates a project. A missing
+ref on an existing project blocks MCP admission and export. Historical reads
+and projection rebuilds remain available. Every copy included in an export
+must have a valid control ref.
+
+A backup covers the time of export. Later disputes on another copy cannot
+be inferred from it. A fresh service resumes at the archive's recovery point.
+Restoring a UUID already registered with the service sets `capture_restricted`
+even if the original directory has disappeared.
+
+Before continuing a project, stop its writers and identify the latest trusted
+copy. To recover missing or restricted controls, supply that copy as `newer`.
+Atlas takes both writer locks, verifies the project UUID and control, and
+merges compatible item maxima. A missing, corrupt or restricted source cannot
+clear the restriction. If no current copy can be verified, keep MCP capture
+disabled.
 
 ```python
 from knowledge_atlas.core.capture_control import recover_control
 
-recover_control(
-    "/data/restored",
-    newer="/data/latest",
-    bindings=[("documents", "documents-v1")],
-    actor="operator-id",
-    reason="Verified provider history and merged the last active project",
-)
+recover_control("/data/restored", newer="/data/latest")
 ```
 
 A plain Git clone or branch-only fetch can omit the control ref. Use the
 portable archive to resume. For offline replication preserve the complete
 package closure and all refs, including `refs/knowledge-atlas/control`, with
 a mirror or all-refs bundle. Never overwrite a continuing project's ref with
-an older fetch. Git mirrors and bundles expose item IDs, route references
-and recovery attribution to their readers. Keep those fields non-secret and
-protect archives and credentials separately. Only import trusted backups.
+an older fetch. Git mirrors and bundles expose item IDs and route references
+to their readers. Keep those fields non-secret and protect archives and
+credentials separately. Only import trusted backups.
 A consistent digest inventory cannot prove a backup's authenticity or age.

@@ -139,8 +139,6 @@ def invalid_bindings(requests, *, routes, checkpoints, decisions=()):
     owners = {}
     for row in (*routes, *(d for d in decisions if d.get('status') == 'complete')):
         kind, ref = row.get('connector_kind'), row.get('configured_route_ref')
-        if kind is None and ref is None:  # Legacy checkpoint without identity.
-            continue
         route = row['route_id']
         identities.setdefault(route, set()).add((kind, ref))
         if kind == 'custom-mcp':

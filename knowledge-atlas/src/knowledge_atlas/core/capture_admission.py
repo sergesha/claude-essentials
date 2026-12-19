@@ -1,5 +1,5 @@
 """Validate only newly admitted MCP evidence relative to the actual publication."""
-from .capture_control import CONTROL, floors_for, migrate, read_control
+from .capture_control import CONTROL, floors_for, read_control
 from .connector_capture import numeric_revision
 from .git_store import git, package_identity
 from ..contracts import AtlasError
@@ -13,15 +13,13 @@ def _routes(capture):
 
     def route_for(row):
         route = row['route_id']
-        state = routes.setdefault(route, {'identity': None, 'items': {}, 'visible': set(),
+        identity = (row.get('connector_kind'), row.get('configured_route_ref'))
+        state = routes.setdefault(route, {'identity': identity, 'items': {}, 'visible': set(),
                                           'history': [], 'checkpoint': capture['checkpoints'].get(route)})
-        if 'connector_kind' in row or 'configured_route_ref' in row:
-            identity = (row.get('connector_kind'), row.get('configured_route_ref'))
-            if (identity[0] not in ('custom-mcp', 'git-repo')
-                    or not isinstance(identity[1], str) or not identity[1].strip()
-                    or state['identity'] not in (None, identity)):
-                raise AtlasError('capture_restricted', 'inconsistent retained route identity', 409)
-            state['identity'] = identity
+        if (identity[0] not in ('custom-mcp', 'git-repo')
+                or not isinstance(identity[1], str) or not identity[1].strip()
+                or state['identity'] != identity):
+            raise AtlasError('capture_restricted', 'inconsistent retained route identity', 409)
         return state
 
     for row in capture['routes']:
@@ -41,13 +39,11 @@ def _check_transition(control, before, after):
     for route, state in after.items():
         old = before.get(route)
         identity = state['identity']
-        if old and old['identity'] and old['identity'] != identity:
+        if old and old['identity'] != identity:
             raise AtlasError('capture_restricted', 'selected route identity changed', 409)
         if old and all(old[k] == state[k] for k in ('items', 'history', 'checkpoint')) and (
                 state['visible'] <= old['visible']):
             continue  # An explicit withdrawal does not admit new evidence.
-        if identity is None:
-            raise AtlasError('capture_restricted', 'unverifiable checkpoint identity', 409)
         kind, ref = identity
         if kind != 'custom-mcp':
             continue
@@ -67,9 +63,7 @@ def check_admission(store, capture, base_publication):
     if after and base_publication:
         parent = Publications(store).read(base_publication)['content_commit']
         before = _routes(store.read(parent).get('source_capture'))
-    bindings = [(route, row['identity'][1]) for route, row in after.items()
-                if row['identity'] and row['identity'][0] == 'custom-mcp']
-    oid, control = migrate(store.root, identity, bindings)
+    oid, control = read_control(store.root, identity)
     _check_transition(control, before, after)
     return oid
 
@@ -79,7 +73,7 @@ def guarded_update(store, capture, ready, ref, target, oid):
     from .publication import Publications
     zero = '0' * len(target)
     for attempt in range(2):
-        transaction = f'verify {CONTROL} {oid}\n'
+        transaction = f'verify {CONTROL} {oid or zero}\n'
         if ref != Publications.ref:
             transaction += f'verify {Publications.ref} {ready or zero}\n'
         expected = (ready or zero) if ref == Publications.ref else zero
@@ -109,7 +103,7 @@ def admission_status(store, identity, ready):
                     for item, floor in scope['floors'].items():
                         if item in row['items'] and numeric_revision(row['items'][item]['revision']) == floor:
                             affected.append({'route_id': route, 'item_id': item, 'revision': str(floor)})
-        return {'control_oid': oid, 'restricted': not state['known'] or bool(state['legacy']),
+        return {'control_oid': oid, 'restricted': not state['known'],
                 'disputed_current': affected}
     except (AtlasError, ValueError, OSError):
         return {'restricted': True, 'error': 'unverifiable admission controls'}

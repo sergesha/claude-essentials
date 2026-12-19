@@ -6,7 +6,7 @@ from pathlib import Path
 import uuid
 
 from ..contracts import AtlasError
-from .capture_control import floors_for, migrate, record_disputes
+from .capture_control import floors_for, read_control, record_disputes
 from .source_intake import SourceAsset, SourceSet, decode_source, json_value
 from .connector_capture import invalid_bindings, reconcile_capture
 from .source_render import render_source
@@ -65,7 +65,7 @@ def reconcile_selected(previous, batches, *, project_id, selected, store):
     disputes = {}
     restricted = None
     if store and bindings:
-        _, state = migrate(store.root, project_id, bindings)
+        _, state = read_control(store.root, project_id)
         for key in bindings:
             try:
                 disputes[key] = floors_for(state, *key)

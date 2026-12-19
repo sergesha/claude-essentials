@@ -103,17 +103,14 @@ def freeze_restore_input(source, destination, size):
     with destination.open('x+b') as output:
         if copy_bounded(source, output, size) != size:
             raise ValueError('archive size changed during submission')
-        _check_zip_directory(output)
-        try:
-            with zipfile.ZipFile(output) as package:
-                if 'archive.json' not in package.namelist():
-                    raise ValueError('missing archive manifest')
-        except (zipfile.BadZipFile, NotImplementedError) as error:
-            raise ValueError('invalid ZIP inventory') from error
+        with _open_archive(output):
+            pass  # Reject unsupported formats before queuing the operation.
 
 
-def _read_members(archive, work):
-    with regular_archive(Path(archive).resolve()) as stream:
+@contextmanager
+def _open_archive(stream):
+    """Validate the bounded inventory and format before unpacking any payload."""
+    try:
         _check_zip_directory(stream)
         with zipfile.ZipFile(stream) as source:
             entries = source.infolist()
@@ -142,26 +139,33 @@ def _read_members(archive, work):
             if copied != entry.file_size:
                 raise ValueError('archive manifest size mismatch')
             manifest = json.loads(buffer.getvalue(), object_pairs_hook=capture_control._unique)
-            if not isinstance(manifest, dict) or type(manifest.get('format')) is not int or manifest['format'] not in (3, ARCHIVE_FORMAT):
+            if (not isinstance(manifest, dict) or type(manifest.get('format')) is not int
+                    or manifest['format'] != ARCHIVE_FORMAT):
                 raise ValueError('unsupported archive format')
-            hashes = manifest.get('sha256')
-            if not isinstance(hashes, dict) or hashes.keys() != inventory.keys():
-                raise ValueError('archive member inventory mismatch')
-            if (not isinstance(manifest.get('decisions'), dict)
-                    or type(manifest['decisions'].get('version')) is not int
-                    or manifest['decisions']['version'] != 1
-                    or not isinstance(manifest['decisions'].get('entries'), dict)):
-                raise ValueError('missing or unsupported decision inventory')
-            files = {}
-            for index, (name, entry) in enumerate(inventory.items()):
-                path = work / f'member-{index}'
-                digest = hashlib.sha256()
-                with source.open(entry) as member, path.open('xb') as target:
-                    size = copy_bounded(member, target, entry.file_size, digest)
-                if size != entry.file_size or digest.hexdigest() != hashes[name]:
-                    raise ValueError('archive integrity mismatch: ' + name)
-                files[name] = path
-            return manifest, files
+            yield source, manifest, inventory
+    except (zipfile.BadZipFile, NotImplementedError, UnicodeError, RecursionError, EOFError, zlib.error) as error:
+        raise ValueError('invalid archive contents') from error
+
+
+def _read_members(source, manifest, inventory, work):
+    hashes = manifest.get('sha256')
+    if not isinstance(hashes, dict) or hashes.keys() != inventory.keys():
+        raise ValueError('archive member inventory mismatch')
+    if (not isinstance(manifest.get('decisions'), dict)
+            or type(manifest['decisions'].get('version')) is not int
+            or manifest['decisions']['version'] != 1
+            or not isinstance(manifest['decisions'].get('entries'), dict)):
+        raise ValueError('missing or unsupported decision inventory')
+    files = {}
+    for index, (name, entry) in enumerate(inventory.items()):
+        path = work / f'member-{index}'
+        digest = hashlib.sha256()
+        with source.open(entry) as member, path.open('xb') as target:
+            size = copy_bounded(member, target, entry.file_size, digest)
+        if size != entry.file_size or digest.hexdigest() != hashes[name]:
+            raise ValueError('archive integrity mismatch: ' + name)
+        files[name] = path
+    return files
 
 
 def _history_packages(store, ready, *, verify_publication=None, lock_atlas=None):
@@ -325,7 +329,7 @@ def _export(store, destination, tokenizer, formatter, lock_atlas):
             repo=work/str(index)
             if package['kind'] == 'atlas':
                 for source in {path for path, _ in package['pins']}:
-                    capture_control.migrate(source, identity)
+                    capture_control.inventory(source, identity)
             git(work,'clone','--mirror','--no-hardlinks',str(package['path']),str(repo))
             for number,(source,commit) in enumerate(sorted(package['pins'])):
                 if not GitStore._has_commits(repo, commit):
@@ -411,13 +415,11 @@ def seed_retained_vectors(pubs, db, *, expected_package_id=None):
 def restore_atlas(archive, destination, *, continuing_ids=()):
     destination=Path(destination).resolve()
     if destination.exists():raise ValueError('restore destination exists')
-    destination.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-        work = Path(temporary)
-        try:
-            manifest, members = _read_members(archive, work)
-        except (zipfile.BadZipFile, UnicodeError, RecursionError, EOFError, zlib.error) as error:
-            raise ValueError('invalid archive contents') from error
+    with ExitStack() as staging:
+        with regular_archive(Path(archive).resolve()) as stream, _open_archive(stream) as (source, manifest, inventory):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            work = Path(staging.enter_context(tempfile.TemporaryDirectory(dir=destination.parent)))
+            members = _read_members(source, manifest, inventory, work)
         base=work/'restored';base.mkdir();locations={}
         packages = manifest.get('packages')
         assets_required = {'tokenizer.json', 'chunking.py', 'embedding-profile.json'}
@@ -473,15 +475,9 @@ def restore_atlas(archive, destination, *, continuing_ids=()):
                                       (assets/'embedding-profile.json', assets/'tokenizer.json', assets/'chunking.py'), base/'vectors')
         if canonical(manifest['decisions']['entries']) != canonical(decisions):
             raise ValueError('archive decision inventory does not match retained objects and refs')
-        if manifest['format'] == ARCHIVE_FORMAT:
-            expected = {identity: capture_control.inventory(paths[identity], identity) for identity in decisions}
-            if canonical(manifest.get('controls')) != canonical(expected):
-                raise ValueError('archive admission control inventory mismatch')
-        else:
-            if not manifest['ready']:
-                raise ValueError('legacy archive requires READY')
-            for identity in decisions:
-                capture_control.mark_restricted(paths[identity], identity)
+        expected = {identity: capture_control.inventory(paths[identity], identity) for identity in decisions}
+        if canonical(manifest.get('controls')) != canonical(expected):
+            raise ValueError('archive admission control inventory mismatch')
         # An existing service binding proves continuity, even if the old
         # directory vanished. The backup may predate a later failed capture.
         if manifest['root_package_id'] in continuing_ids:

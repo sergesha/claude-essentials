@@ -136,8 +136,8 @@ identity. Neither operation infers identity from discarded evidence.
 Atlas keeps published source rows, originals, checksums, checkpoints and
 review history in their existing Git snapshots. A separate schema-1 JSON blob
 at `refs/knowledge-atlas/control` in the project root holds the project UUID,
-numeric route bindings, item maxima, unresolved legacy fingerprints and any
-operator rebaseline. A corrected capture never decreases a maximum. Candidate
+numeric route bindings, item maxima and the restriction flag.
+A corrected capture never decreases a maximum. Candidate
 edits, acceptance and publication compare the proposed transition to the actual
 base publication. Reinstatement counts as admission. An unchanged previously
 accepted version may still be read and carried through unrelated work.
@@ -166,5 +166,5 @@ portable control metadata. A crash before the control update can lose a newly
 observed dispute. After an interrupted write, stop ingestion, preserve local
 evidence, and replay the complete contradictory delivery from the unchanged
 checkpoint where available. If completeness cannot be verified, recover from
-an authoritative copy or explicitly establish a new baseline before resuming.
-See [Portable archives](archives.md) for transfer and migration.
+an authoritative copy before resuming.
+See [Portable archives](archives.md) for transfer and recovery.
