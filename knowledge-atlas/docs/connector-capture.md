@@ -105,17 +105,66 @@ that source rather than selecting a winner. After explicit withdrawal of one
 route any compatible remaining live route still supports the source; after
 withdrawal of the last route the current contribution is removed.
 
-## Lifecycle
+## Admission and publication
 
-Each execution's native raw files and diagnostics stay in the supplied isolated
-attempt workspace. The selected snapshot supplies rows, originals and checkpoints.
-Under the Atlas writer lock, native intake also records the highest disputed
-numeric revision per project, configured route and item in private
-`capture-disputes/` files beside the Atlas repository. Preserve this local
-directory across restarts. These rejection records are outside published
-snapshots. A complete retry must reach a strictly newer item revision before
-its checkpoint can advance. Replaying disputed history before that correction
-is allowed. A partial delivery cannot resolve a dispute. An unresolved state is not an accepted
-knowledge record. Connector acquisition and reconciliation alone do not publish
-or approve any content; the existing source, Wiki, extraction, candidate review
-and publication lifecycle governs any resulting contribution.
+For numeric MCP capture, keep both the route ID and `configured_route_ref`
+stable and unique within the project. The pair identifies a single provider
+revision namespace. Changing credentials, transport, the display name or
+deployment location must preserve both keys. Reusing either key of a disputed
+route with a different partner blocks admission. Assigning **both** new keys
+declares an independent namespace and is only appropriate for an independent
+provider. Atlas cannot detect an operator misrepresenting the provider behind
+a trusted configuration. There is no automatic provider reset or renumbering.
+
+Complete, bound observations are compared by item, canonical decimal revision
+(a nonnegative integer of at most 128 digits) and semantic evidence before applying identity
+checks. Different envelope bytes alone are immaterial. The highest contradictory
+revision for each item becomes a durable floor even if the whole attempt fails.
+This covers disagreements with the selected version and conflicts within one
+delivery. Two successful unpublished deliveries that never meet are not compared.
+Partial or malformed deliveries cannot establish a correction.
+
+Retry the complete delta from the selected checkpoint. Revisions must be
+nondecreasing **per item**, including replay below the floor. An already
+recorded conflict may be replayed en route to a correction. Every disputed
+item on a progressing route must have a proven final revision strictly above
+its floor, even for an empty or checkpoint-only delta. For a never-accepted
+item, supply a new upsert with a verified identity. A newer tombstone requires
+a known item. A newer rename requires a known live item with the same logical
+identity. Neither operation infers identity from discarded evidence.
+
+Atlas keeps published source rows, originals, checksums, checkpoints and
+review history in their existing Git snapshots. A separate schema-1 JSON blob
+at `refs/knowledge-atlas/control` in the project root holds the project UUID,
+numeric route bindings, item maxima, unresolved legacy fingerprints and any
+operator rebaseline. A corrected capture never decreases a maximum. Candidate
+edits, acceptance and publication compare the proposed transition to the actual
+base publication. Reinstatement counts as admission. An unchanged previously
+accepted version may still be read and carried through unrelated work.
+`atlas.status` reports `capture_admission`, including restricted recovery mode
+and current rows equal to a known maximum. Earlier disputed revisions cannot
+be enumerated from a maximum. Corrections require the usual explicit review.
+
+Review and publication verify the validated control object and expected READY
+in one Git ref transaction. A new conflicting floor can stop an accepted,
+pending publication, including a resume. A previously successful publication
+can still be acknowledged. Historical reads and projection rebuilds use their
+original pins and receipts.
+
+## Persistence and recovery
+
+The worker holds the Atlas writer lock. It writes all discovered floors together
+with Git object and reference fsync enabled, syncs containing directories on
+local filesystems, and verifies the installed snapshot before reporting the
+failure. A stale writer reloads and merges maxima by compare-and-swap. A process
+crash leaves the prior or next complete snapshot. Durability after success
+depends on storage honoring fsync, directory fsync and atomic rename. These
+process-crash tests do not establish host power-loss or network-storage safety.
+
+Attempt workspaces retain native raw files and diagnostics separately from
+portable control metadata. A crash before the control update can lose a newly
+observed dispute. After an interrupted write, stop ingestion, preserve local
+evidence, and replay the complete contradictory delivery from the unchanged
+checkpoint where available. If completeness cannot be verified, recover from
+an authoritative copy or explicitly establish a new baseline before resuming.
+See [Portable archives](archives.md) for transfer and migration.

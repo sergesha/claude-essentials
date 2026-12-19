@@ -6,9 +6,9 @@ from pathlib import Path
 import uuid
 
 from ..contracts import AtlasError
-from ..atomic import write_private
+from .capture_control import floors_for, migrate, record_disputes
 from .source_intake import SourceAsset, SourceSet, decode_source, json_value
-from .connector_capture import reconcile_capture
+from .connector_capture import invalid_bindings, reconcile_capture
 from .source_render import render_source
 
 DIRECT = 'atlas:direct'
@@ -51,8 +51,50 @@ class PreparedSourceSet:
     removed_sources: tuple[str,...]
 
 
+def reconcile_selected(previous, batches, *, project_id, selected, store):
+    """Commit every learned floor together, even if later preparation fails."""
+    retained = previous.get('source_capture', {})
+    rows = [row for row in retained.get('routes', ()) if row['connector_kind'] != 'direct']
+    requests = [batch.result.request for batch in batches]
+    invalid = invalid_bindings(requests, routes=rows, checkpoints=retained.get('checkpoints', {}),
+                               decisions=retained.get('decisions', ()))
+    invalid.update(req.route_id for req in requests
+                   if (req.project_id, req.content_commit) != (project_id, selected))
+    bindings = [(req.route_id, req.configured_route_ref) for req in requests
+                if req.connector_kind == 'custom-mcp' and req.route_id not in invalid]
+    disputes = {}
+    restricted = None
+    if store and bindings:
+        _, state = migrate(store.root, project_id, bindings)
+        for key in bindings:
+            try:
+                disputes[key] = floors_for(state, *key)
+            except AtlasError as error:
+                invalid.add(key[0])
+                restricted = error
+    # The native path preflights all requests. If a caller supplies already
+    # acquired batches, preserve evidence from independently valid routes.
+    qualified = [batch for batch in batches if batch.result.request.route_id not in invalid]
+    capture = reconcile_capture(qualified, routes=rows, checkpoints=retained.get('checkpoints'),
+                                raw_assets=previous.get('originals'), disputes=disputes)
+    updates = {}
+    for row in capture.routes:
+        key = row['route_id'], row['configured_route_ref']
+        if key in disputes and 'disputed_revision' in row:
+            item, revision = row['item_id'], int(row['disputed_revision'])
+            if revision > disputes[key].get(item, -1):
+                updates.setdefault(key, {})[item] = revision
+    if updates:
+        record_disputes(store.root, project_id, updates)
+    if restricted:
+        raise restricted
+    if invalid:
+        raise AtlasError('invalid_request', 'ambiguous or unbound capture route, content or checkpoint', 400)
+    return capture
+
+
 def assemble_sources(previous, inputs, removals, batches, *, project_id, selected,
-                     recorded_at, evidence, dispute_dir=None) -> PreparedSourceSet:
+                     recorded_at, evidence, store=None) -> PreparedSourceSet:
     """Validate all selected originals and routes before starting Wiki authoring.
 
     The old publication is not mutated; caller persists the new result only as
@@ -63,11 +105,9 @@ def assemble_sources(previous, inputs, removals, batches, *, project_id, selecte
     assets=dict(previous.get('originals',{}))
     direct={}
     connector_rows=[]
-    checkpoints={}
     decisions=[]
     prior_canonical={}
     if old_capture is not None:
-        checkpoints=dict(old_capture['checkpoints'])
         decisions=list(old_capture['decisions'])
         prior_canonical={r['source_id']:r for r in old_capture['canonical']}
         for row in old_capture['routes']:
@@ -84,9 +124,6 @@ def assemble_sources(previous, inputs, removals, batches, *, project_id, selecte
             if asset.sha256!=row['sha256']:
                 raise AtlasError('invalid_source','retained direct source hash mismatch',422)
             assets[asset.sha256]=raw;direct[identity]=_direct(asset)
-    if any((b.result.request.project_id,b.result.request.content_commit)!=(project_id,selected)
-           or b.result.request.route_id==DIRECT for b in batches):
-        raise AtlasError('invalid_request','capture batch differs from selected project/content or uses reserved route',400)
     suppressed=set()
     for row in decisions:
         if row.get('status')=='explicit_withdrawal':
@@ -94,38 +131,8 @@ def assemble_sources(previous, inputs, removals, batches, *, project_id, selecte
         elif row.get('status')=='source_reinstatement':
             suppressed.discard(row['source_id'])
     prior_connector={(row['route_id'],row['item_id']):row for row in connector_rows}
-    # Rejected deltas never enter the selected snapshot. Keep only numeric
-    # conflict floors outside it, under the existing Atlas writer lock.
-    paths = {}
-    disputes = {}
-    for batch in batches:
-        if dispute_dir is None or batch.revision_order != 'integer':
-            continue
-        req = batch.result.request
-        key = (req.route_id, req.configured_route_ref)
-        digest = hashlib.sha256(json.dumps([project_id, *key]).encode()).hexdigest()
-        path = Path(dispute_dir) / (digest + '.json')
-        paths[key] = path
-        if path.exists():
-            floors = json.loads(path.read_text(encoding='utf-8'))
-            if not isinstance(floors, dict) or any(type(v) is not int or v < 0 for v in floors.values()):
-                raise AtlasError('invalid_source', 'invalid provider conflict history', 422)
-            disputes[key] = floors
-    capture=reconcile_capture(batches,routes=connector_rows,checkpoints=checkpoints,
-                              raw_assets=assets,disputes=disputes)
-    changed = set()
-    for row in capture.routes:
-        key = (row['route_id'], row['configured_route_ref'])
-        if key in paths and 'disputed_revision' in row:
-            floors = disputes.setdefault(key, {})
-            revision = int(row['disputed_revision'])
-            if revision > floors.get(row['item_id'], -1):
-                floors[row['item_id']] = revision
-                changed.add(key)
-    for key in changed:
-        paths[key].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_private(paths[key], json.dumps(disputes[key], sort_keys=True))
-    assets=dict(capture.raw_assets)
+    capture = reconcile_selected(previous, batches, project_id=project_id, selected=selected, store=store)
+    assets.update(capture.raw_assets)
     connector_rows=[dict(row) for row in capture.routes]
     decisions.extend(capture.decisions)
     for row in connector_rows:
@@ -190,6 +197,13 @@ def assemble_sources(previous, inputs, removals, batches, *, project_id, selecte
     # Re-assemble active rows, including cross-transport duplicates. Exact
     # content and effective metadata must agree; no content-hash-only merge.
     rows=sorted([*direct.values(),*connector_rows],key=lambda row:(row['route_id'],row['item_id']))
+    if store:
+        from .capture_admission import check_admission
+        from .publication import Publications
+        visible = [{'source_id': row['logical_source_id']} for row in rows
+                   if row['active'] and row['logical_source_id'] not in suppressed]
+        check_admission(store, {'routes': rows, 'canonical': visible, 'checkpoints': capture.checkpoints,
+                                'decisions': decisions}, Publications(store).ready())
     grouped={}
     for row in rows:
         if row.get('active') and not row.get('blocked') and row['logical_source_id'] not in suppressed:

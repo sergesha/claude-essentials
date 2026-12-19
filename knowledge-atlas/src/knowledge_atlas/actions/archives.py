@@ -4,9 +4,10 @@ from pathlib import Path
 from ..contracts import ActionResult, AtlasError
 from ..core.archive import export_atlas, restore_atlas
 from ..core.publication import Publications
+from ..core.capture_control import inventory
 from ..operations import external_archive_path, register_atlas, staged_restore_input
 from ..native_pipeline import run_native
-from ..project_registry import prepare_restored_project, project_configuration, project_store
+from ..project_registry import list_projects, prepare_restored_project, project_configuration, project_store
 from ..runtime import validate_runtime
 
 
@@ -31,7 +32,8 @@ def export_archive(context):
         runtime = validate_runtime(context.service.runtime).runtime_root
         tokenizer, formatter = runtime/'model/tokenizer.json', runtime/'chunking.py'
     try:
-        manifest = export_atlas(store, Path(destination).expanduser().resolve(), tokenizer=tokenizer, formatter=formatter)
+        manifest = export_atlas(store, Path(destination).expanduser().resolve(), tokenizer=tokenizer, formatter=formatter,
+                                root_locked=context.operation_id is not None)
     except (ValueError, KeyError) as error:
         raise AtlasError('invalid_archive', str(error), 422) from error
     return ActionResult(data={'path':destination, 'manifest':manifest}, publication=manifest['ready'])
@@ -45,16 +47,23 @@ def restore_archive(context):
         raise AtlasError('destination_exists', 'restore requires an unused destination', 409)
     try:
         source = staged_restore_input(context.evidence) if context.operation_id else external_archive_path(context.service, archive)
-        store = restore_atlas(source, context.atlas_path)
+        continuing_ids = {binding.atlas_id for binding in list_projects(context.service)}
+        store = restore_atlas(source, context.atlas_path, continuing_ids=continuing_ids)
     except (ValueError, KeyError, OSError) as error:
         raise AtlasError('invalid_archive', str(error), 422) from error
     # Canonical objects remain recoverable if native prerequisites fail. Never
     # register them as ready until the retained rebuild finishes successfully.
     binding = prepare_restored_project(context.service, store.base)
+    restricted = inventory(store.root, binding.atlas_id)['restricted']
+    if Publications(store).ready() is None:
+        register_atlas(context.service, binding.atlas_id, store.base)
+        return ActionResult(data={'atlas_id':binding.atlas_id, 'path':str(store.base), 'status':'unpublished',
+                                  'capture_restricted':restricted},
+                            canonical_effects={'restored_atlas':binding.atlas_id})
     configuration = project_configuration(context.service, binding)
     rebuilt = rebuild_restored(replace(context, configuration=configuration, project_binding=binding))
     identity = binding.atlas_id
     register_atlas(context.service, identity, store.base)
     return ActionResult(data={'atlas_id':identity, 'path':str(store.base), 'status':'ready',
-                             'rebuild':rebuilt.data}, publication=rebuilt.data['ready'],
+                             'rebuild':rebuilt.data, 'capture_restricted':restricted}, publication=rebuilt.data['ready'],
                         evidence=rebuilt.evidence, canonical_effects={'restored_atlas':identity})

@@ -3,7 +3,7 @@
 Bundles preserve canonical commits; the restored provider cache is disposable.
 Native graph/search projections must subsequently be rebuilt.
 """
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import io
 import os
@@ -15,7 +15,8 @@ import tempfile
 import zipfile
 import zlib
 from .git_store import GitStore, git, _json, package_identity
-from ..storage import FORMAT
+from ..locks import AtlasLock
+from . import capture_control
 from .publication import Publications
 from .graph_stage import records_for
 from .vector_chunks import chunks_for
@@ -23,6 +24,8 @@ from .decision_receipts import DECISIONS, decision_inventory
 from .composition import retain_child_publication
 from .embedding_provider import EmbeddingProvider, canonical, artifact_key, cache_artifact
 
+
+ARCHIVE_FORMAT = 4
 
 # Limits include archive.json.
 MAX_ARCHIVE_BYTES = 512 * 1024**2
@@ -138,8 +141,8 @@ def _read_members(archive, work):
                 copied = copy_bounded(member, buffer, entry.file_size)
             if copied != entry.file_size:
                 raise ValueError('archive manifest size mismatch')
-            manifest = json.loads(buffer.getvalue())
-            if not isinstance(manifest, dict) or type(manifest.get('format')) is not int or manifest['format'] != FORMAT:
+            manifest = json.loads(buffer.getvalue(), object_pairs_hook=capture_control._unique)
+            if not isinstance(manifest, dict) or type(manifest.get('format')) is not int or manifest['format'] not in (3, ARCHIVE_FORMAT):
                 raise ValueError('unsupported archive format')
             hashes = manifest.get('sha256')
             if not isinstance(hashes, dict) or hashes.keys() != inventory.keys():
@@ -161,7 +164,7 @@ def _read_members(archive, work):
             return manifest, files
 
 
-def _history_packages(store, ready, *, verify_publication=None):
+def _history_packages(store, ready, *, verify_publication=None, lock_atlas=None):
     packages = {}
     pending = []
     scheduled = set()
@@ -173,6 +176,8 @@ def _history_packages(store, ready, *, verify_publication=None):
         repository = (owner.root, owner.base, kind)
         if (repository, commit) in scheduled:
             return
+        if lock_atlas and kind == 'atlas':
+            lock_atlas(owner.root)
         refs = ('--all',) if repository not in repositories else ()
         repositories.add(repository)
         for oid in git(owner.root, 'rev-list', commit, *refs).splitlines():
@@ -180,7 +185,7 @@ def _history_packages(store, ready, *, verify_publication=None):
                 scheduled.add((repository, oid))
                 pending.append((owner, oid, kind))
 
-    schedule(store, ready, 'atlas')
+    schedule(store, ready or git(store.root, 'rev-parse', 'HEAD'), 'atlas')
     while pending:
         owner, commit, kind = pending.pop()
         nodes = owner.repository_closure(commit, kind=kind)
@@ -233,7 +238,7 @@ def _verify_archived_publication(store, publication, identity, profile, assets, 
 
 
 def _staged_inventory(store, ready, paths, assets, cache):
-    if not ready or Publications(store).ready() != ready:
+    if Publications(store).ready() != ready:
         raise ValueError('archive READY mismatch')
     provider = EmbeddingProvider(assets[0], cache, 'http://127.0.0.1:1')
     with closing(provider.connect()) as db, db:
@@ -279,15 +284,35 @@ def _merge_copy_decisions(repo, sources):
             retained[ref] = oid
 
 
-def export_atlas(store, destination, *, tokenizer, formatter):
+def export_atlas(store, destination, *, tokenizer, formatter, root_locked=False):
+    # Workers already own the root lock. Pin each external child's writer
+    # before enumerating its refs and hold all locks through ZIP publication.
+    with ExitStack() as stack:
+        locked = {store.base} if root_locked else set()
+
+        def lock_atlas(repo):
+            # Flat archive-local copies are owned by their containing Atlas.
+            base = repo.parent if repo.name == 'atlas' else repo.parent.parent
+            if base not in locked:
+                stack.enter_context(AtlasLock(base))
+                locked.add(base)
+
+        lock_atlas(store.root)
+        return _export(store, destination, tokenizer, formatter, lock_atlas)
+
+
+def _export(store, destination, tokenizer, formatter, lock_atlas):
     destination=Path(destination)
     if destination.exists():raise ValueError('archive destination exists')
     publications=Publications(store)
     ready=publications.ready()
-    if ready is None:raise ValueError('no published atlas to export')
-    packages = _history_packages(store, ready)
-    root_id=package_identity(store.root, ready)
-    profile=json.loads(git(store.root,'show',ready+':embedding-profile.json'))
+    packages = _history_packages(store, ready, lock_atlas=lock_atlas)
+    root_id=package_identity(store.root, ready or 'HEAD')
+    if ready:
+        profile=json.loads(git(store.root,'show',ready+':embedding-profile.json'))
+    else:
+        from ..runtime import _assets
+        profile=json.loads((_assets()/'embedding-profile.json').read_text())
     _qualified_profile(profile)
     asset_paths = {'tokenizer.json': Path(tokenizer), 'chunking.py': Path(formatter)}
     if len(packages) + len(asset_paths) + 2 > MAX_ARCHIVE_ENTRIES:
@@ -295,8 +320,12 @@ def export_atlas(store, destination, *, tokenizer, formatter):
     with tempfile.TemporaryDirectory() as temporary:
         work=Path(temporary);members={};inventory=[]
         paths = {}
+        controls = {}
         for index,(identity,package) in enumerate(packages.items()):
             repo=work/str(index)
+            if package['kind'] == 'atlas':
+                for source in {path for path, _ in package['pins']}:
+                    capture_control.migrate(source, identity)
             git(work,'clone','--mirror','--no-hardlinks',str(package['path']),str(repo))
             for number,(source,commit) in enumerate(sorted(package['pins'])):
                 if not GitStore._has_commits(repo, commit):
@@ -305,6 +334,9 @@ def export_atlas(store, destination, *, tokenizer, formatter):
             copies = {path for path, _ in package['pins']} - {package['path']}
             if copies and package['kind'] == 'atlas':
                 _merge_copy_decisions(repo, sorted(copies))
+                capture_control.merge_copies(repo, identity, sorted(copies))
+            if package['kind'] == 'atlas':
+                controls[identity] = capture_control.inventory(repo, identity)
             paths[identity] = repo
             name='root.bundle' if identity==root_id else str(index)+'.bundle'
             inventory.append({'package_id':identity,'bundle':name,
@@ -319,6 +351,16 @@ def export_atlas(store, destination, *, tokenizer, formatter):
             name = package['bundle']
             bundle = work/name
             git(paths[package['package_id']], 'bundle', 'create', str(bundle), '--all')
+            identity = package['package_id']
+            if identity in controls:
+                # Qualify the actual bundle, including Git versions that might
+                # omit a non-commit ref from an otherwise valid mirror.
+                check = work / ('verify-' + identity)
+                git(work, 'init', '-q', '--bare', str(check))
+                ref = capture_control.CONTROL
+                git(check, 'fetch', str(bundle), ref + ':' + ref)
+                if capture_control.inventory(check, identity) != controls[identity]:
+                    raise ValueError('staged admission control mismatch')
             members[name] = bundle
         destination.parent.mkdir(parents=True,exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=destination.parent) as staged:
@@ -339,7 +381,7 @@ def export_atlas(store, destination, *, tokenizer, formatter):
                     raise ValueError('tokenizer digest mismatch')
                 if hashes['chunking.py'] != profile['profile']['formatter_sha256']:
                     raise ValueError('formatter digest mismatch')
-                manifest = {'format':FORMAT, 'root_package_id':root_id, 'ready':ready, 'packages':inventory,
+                manifest = {'format':ARCHIVE_FORMAT, 'controls':controls, 'root_package_id':root_id, 'ready':ready, 'packages':inventory,
                             'decisions':{'version':1,'entries':decisions}, 'sha256':hashes}
                 metadata = canonical(manifest).encode()
                 if len(metadata) > min(MAX_MEMBER_BYTES, MAX_MANIFEST_BYTES, MAX_EXPANDED_BYTES - total):
@@ -366,7 +408,7 @@ def seed_retained_vectors(pubs, db, *, expected_package_id=None):
         current = receipt['previous_publication']
 
 
-def restore_atlas(archive, destination):
+def restore_atlas(archive, destination, *, continuing_ids=()):
     destination=Path(destination).resolve()
     if destination.exists():raise ValueError('restore destination exists')
     destination.parent.mkdir(parents=True,exist_ok=True)
@@ -431,6 +473,19 @@ def restore_atlas(archive, destination):
                                       (assets/'embedding-profile.json', assets/'tokenizer.json', assets/'chunking.py'), base/'vectors')
         if canonical(manifest['decisions']['entries']) != canonical(decisions):
             raise ValueError('archive decision inventory does not match retained objects and refs')
+        if manifest['format'] == ARCHIVE_FORMAT:
+            expected = {identity: capture_control.inventory(paths[identity], identity) for identity in decisions}
+            if canonical(manifest.get('controls')) != canonical(expected):
+                raise ValueError('archive admission control inventory mismatch')
+        else:
+            if not manifest['ready']:
+                raise ValueError('legacy archive requires READY')
+            for identity in decisions:
+                capture_control.mark_restricted(paths[identity], identity)
+        # An existing service binding proves continuity, even if the old
+        # directory vanished. The backup may predate a later failed capture.
+        if manifest['root_package_id'] in continuing_ids:
+            capture_control.mark_restricted(store.root, manifest['root_package_id'])
         base.rename(destination)
     return GitStore(destination)
 

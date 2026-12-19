@@ -75,7 +75,14 @@ def _write_receipt(store, binding, **effects):
     oid=commit_files(store.root,binding['candidate'],{'atlas-decision.json':receipt},parents,'Record explicit '+binding['action']+' decision')
     store.read(oid)
     ref=DECISIONS+binding['decision_id']
-    git(store.root,'update-ref',ref,oid,'0'*len(oid))
+    if binding['action'] == 'accept':
+        from ..core.capture_admission import check_admission, guarded_update
+        capture = store.read(effects['accepted_content']).get('source_capture')
+        base = binding['base_publication']
+        control = check_admission(store, capture, base)
+        guarded_update(store, capture, base, ref, oid, control)
+    else:
+        git(store.root,'update-ref',ref,oid,'0'*len(oid))
     return {'ref':ref,'commit':oid,'receipt':receipt}
 
 

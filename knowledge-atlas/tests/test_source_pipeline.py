@@ -84,13 +84,17 @@ def test_explicit_withdrawal_keeps_provider_history_noop_then_new_revision_reins
 
 def test_failed_attempt_dispute_survives_independent_retry(tmp_path):
     from knowledge_atlas.core.source_pipeline import assemble_sources
+    from dataclasses import replace
+    from knowledge_atlas.core.git_store import GitStore
+    store = GitStore(tmp_path / 'project')
+    initial = store.snapshot({'sources': [], 'pages': [], 'references': []}, {'statements': []}, {}, recorded_at=TIME)
+    project = initial['package_id']
     def submit(name, *events):
         first = batch(revision=events[0][0], raw=events[0][1])
-        delivery = CaptureBatch(CaptureResult(first.result.request, "delta", True, "2",
+        delivery = CaptureBatch(CaptureResult(replace(first.result.request, project_id=project), "delta", True, "2",
             tuple(batch(revision=v, raw=b).result.events[0] for v, b in events)), b"delta")
-        return assemble_sources({}, [], [], (delivery,), project_id="project", selected=BASE,
-                                recorded_at=TIME, evidence=tmp_path/name,
-                                dispute_dir=tmp_path/"disputes")
+        return assemble_sources({}, [], [], (delivery,), project_id=project, selected=BASE,
+                                recorded_at=TIME, evidence=tmp_path/name, store=store)
     with pytest.raises(AtlasError, match="capture_unresolved"):
         submit("first", ("2", b"A"), ("2", b"B"))
     with pytest.raises(AtlasError, match="capture_unresolved"):

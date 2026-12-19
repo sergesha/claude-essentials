@@ -60,6 +60,9 @@ def propose_records(store, base, entries, *, actor, method, reason, recorded_at,
                 or snapshot['manifest'].get('proposal_base_publication') != base_publication):
             raise ValueError('proposal must derive from the selected published content')
         git(store.root, 'merge-base', '--is-ancestor', origin, base)
+    if 'source_capture' in snapshot:
+        from .capture_admission import check_admission
+        check_admission(store, snapshot['source_capture'], base_publication)
     retained = {r['id']: copy.deepcopy(r) for r in snapshot.get('knowledge_records', [])}
     previous_ids = set(retained)
     seen = set()

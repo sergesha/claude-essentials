@@ -103,7 +103,7 @@ def _native_store(service, request, payload):
 def execute_native(payload):
     from .core.source_pipeline import assemble_sources
     from .core.source_intake import bind_capture_requests
-    from .core.connector_capture import capture_route
+    from .core.connector_capture import capture_route, invalid_bindings
     from .core.openwiki_stage import _native_dist
     from .runtime import _assets
     from .core.git_store import git
@@ -154,14 +154,30 @@ def execute_native(payload):
         openwiki_root=os.environ.get('KNOWLEDGE_ATLAS_OPENWIKI_ROOT') or str(Path(payload['runtime_root'])/'openwiki')
         batches=[]
         if selections:
+            if invalid_bindings(selections, routes=retained.get('routes', ()),
+                                decisions=retained.get('decisions', ()), checkpoints=retained.get('checkpoints', {})):
+                raise AtlasError('invalid_request', 'ambiguous or reconfigured capture route', 400)
             dist=_native_dist(openwiki_root)
+            from .core.capture_control import floors_for, migrate
+            from .core.source_pipeline import reconcile_selected
+            bindings = [(key, route['configured_route_ref']) for key, route in routes.items()
+                        if route.get('connector_kind') == 'custom-mcp']
+            _, control = migrate(store.root, request.atlas_id, bindings)
             for selection in selections:
-                batches.append(capture_route(selection,routes[selection.route_id],openwiki_dist=dist,
-                    workspace=evidence/'capture',previous_routes=retained.get('routes',()),
-                    driver=_assets()/'openwiki-capture.mjs'))
+                if selection.connector_kind == 'custom-mcp':
+                    floors_for(control, selection.route_id, selection.configured_route_ref)
+            try:
+                for selection in selections:
+                    batches.append(capture_route(selection,routes[selection.route_id],openwiki_dist=dist,
+                        workspace=evidence/'capture',previous_routes=retained.get('routes',()),
+                        driver=_assets()/'openwiki-capture.mjs'))
+            except Exception:
+                # A later transport failure cannot erase earlier complete evidence.
+                reconcile_selected(previous, batches, project_id=request.atlas_id, selected=selected, store=store)
+                raise
         prepared=assemble_sources(previous,data.get('sources', []),data.get('remove_source_ids', []),batches,
             project_id=request.atlas_id,selected=selected,recorded_at=recorded_at,evidence=evidence,
-            dispute_dir=store.base/'capture-disputes')
+            store=store)
     elif request.action == 'type.decide':
         if any(not isinstance(data.get(key), str) or not data[key].strip()
                for key in ('candidate','decision_id','action','actor','reason')):

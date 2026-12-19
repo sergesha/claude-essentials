@@ -293,3 +293,40 @@ def test_unresolved_dispute_cannot_be_skipped_by_empty_delta():
     result = reconcile_capture([batch("a", [], next="2")], disputes={("a", "a"): {"item": 2}})
     assert result.checkpoints == {}
     assert result.decisions[0]["status"] == "revision_conflict"
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_rejected_identity_also_counts_as_revision_evidence(reverse):
+    base = carry(reconcile_capture([batch('a', [event()])]))
+    variants = [event(revision='2', raw=b'A'), event(revision='2', logical='other', raw=b'B')]
+    blocked = reconcile_capture([batch('a', variants[::-1] if reverse else variants, previous='1', next='2')], **base)
+    assert blocked.routes[0]['disputed_revision'] == '2'
+    assert blocked.checkpoints == {'a': '1'}
+    for variant in variants:
+        retry = reconcile_capture([batch('a', [variant], previous='1', next='2')], **carry(blocked))
+        assert retry.unresolved_source_ids and retry.checkpoints == {'a': '1'}
+
+
+def test_replay_validates_per_item_order_before_suppression():
+    base = carry(reconcile_capture([batch('a', [event()])]))
+    def replay(events):
+        return reconcile_capture([batch('a', events, previous='1', next='3')],
+                                 disputes={('a', 'a'): {'item': 2}}, **base)
+    one, two, three = [event(revision=r) for r in '123']
+    assert replay([two, one, three]).checkpoints == {'a': '1'}
+    ordered = replay([one, two, two, event('other', logical='other'), three])
+    assert ordered.checkpoints == {'a': '3'} and len(ordered.sources) == 2
+    empty = reconcile_capture([batch('a', [])])
+    assert empty.decisions[0]['connector_kind'] == 'custom-mcp'
+    assert empty.decisions[0]['configured_route_ref'] == 'a'
+
+
+@pytest.mark.parametrize('op', ['rename', 'tombstone'])
+@pytest.mark.parametrize('known', [True, False])
+def test_resolution_requires_known_item(op, known):
+    base = carry(reconcile_capture([batch('a', [event()])])) if known else {}
+    history = [event(revision='2'), event(revision='3', operation=op)]
+    state = reconcile_capture([batch('a', history, previous='1' if known else None, next='3')],
+                              disputes={('a', 'a'): {'item': 2}}, **base)
+    assert (state.checkpoints == {'a': '3'}) == known
+    assert bool(state.sources) == (known and op == 'rename')

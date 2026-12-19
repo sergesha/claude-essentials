@@ -119,6 +119,65 @@ jobs:
           python3 knowledge-atlas/scripts/verify-release-image.py --local-id "$IMAGE_ID" --platform "$ATLAS_PLATFORM" \
             --version "$ATLAS_VERSION" --revision "$GITHUB_SHA" --check-providers
           docker image inspect "$IMAGE_ID" --format 'Uncompressed image bytes: {{.Size}}'
+      # The ordinary package job skips tests requiring a prepared native runtime.
+      # Qualify the capture-control archive round trip against the exact candidate
+      # image on amd64, with no provider account or external network during replay.
+      - uses: astral-sh/setup-uv@v5
+        if: matrix.arch == 'amd64'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Qualify native capture-control archive recovery
+        if: matrix.arch == 'amd64'
+        working-directory: knowledge-atlas
+        env:
+          IMAGE_ID: ${{ steps.build.outputs.image }}
+        run: |
+          set -euo pipefail
+          uv sync --locked
+          site="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          evidence="$RUNNER_TEMP/atlas-native-qualification"
+          mkdir -p "$evidence"
+          # The image runs as its own unprivileged ubuntu UID.
+          chmod a+rwx "$evidence"
+          runtime="atlas-qualification-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker volume create "$runtime"
+          trap 'docker volume rm "$runtime"' EXIT
+          docker run --rm --pull=never --platform "$ATLAS_PLATFORM" \
+            --mount "type=volume,source=$runtime,target=/runtime" \
+            --entrypoint /opt/knowledge-atlas/.venv/bin/python "$IMAGE_ID" -c \
+            'from pathlib import Path; from knowledge_atlas.packaged_runtime import seed_packaged_runtime; seed_packaged_runtime(Path("/opt/atlas-seed"), Path("/runtime"))'
+          # Preparation acquires the pinned model. The actual qualification has an
+          # isolated network and uses deterministic local connector/model fixtures.
+          docker run --rm --pull=never --platform "$ATLAS_PLATFORM" --network none \
+            --mount "type=volume,source=$runtime,target=/runtime" \
+            --mount "type=bind,source=$PWD,target=/qualification/knowledge-atlas,readonly" \
+            --mount "type=bind,source=$site,target=/qualification/site,readonly" \
+            --mount "type=bind,source=$evidence,target=/qualification/evidence" \
+            -e PYTHONPATH=/qualification/knowledge-atlas/src:/qualification/site \
+            -e PYTHONDONTWRITEBYTECODE=1 -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
+            --workdir /qualification/knowledge-atlas \
+            --entrypoint /opt/knowledge-atlas/.venv/bin/python "$IMAGE_ID" -c \
+            'import json, pathlib, pytest, xml.etree.ElementTree as ET
+          config = pathlib.Path("/qualification/evidence/runtime.json")
+          report = config.with_name("native-results.xml")
+          config.write_text(json.dumps({"runtime_root": "/runtime"}))
+          result = pytest.main(["-q", "-rA", "-p", "no:cacheprovider", "--basetemp=/qualification/evidence/pytest", "--runtime-config", str(config), "--junitxml", str(report), "tests/integration/test_archive_runtime.py::test_native_capture_control_roundtrip"])
+          if result:
+              raise SystemExit(result)
+          cases = ET.parse(report).findall(".//testcase")
+          if len(cases) != 1 or any(cases[0].find(tag) is not None for tag in ("skipped", "failure", "error")):
+              raise SystemExit("Native capture-control qualification did not execute and pass exactly one test")'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && matrix.arch == 'amd64'
+        with:
+          name: atlas-native-qualification-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/atlas-native-qualification/**/*.log
+            ${{ runner.temp }}/atlas-native-qualification/**/*.stdout
+            ${{ runner.temp }}/atlas-native-qualification/**/*.stderr
+            ${{ runner.temp }}/atlas-native-qualification/native-results.xml
+          if-no-files-found: ignore
       - uses: ./.github/actions/plugin-image-security
         with:
           producer: knowledge-atlas
