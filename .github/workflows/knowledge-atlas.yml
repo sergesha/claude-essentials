@@ -168,6 +168,14 @@ jobs:
           cases = ET.parse(report).findall(".//testcase")
           if len(cases) != 1 or any(cases[0].find(tag) is not None for tag in ("skipped", "failure", "error")):
               raise SystemExit("Native capture-control qualification did not execute and pass exactly one test")'
+      - name: Restore runner ownership of native qualification evidence
+        if: always() && matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/atlas-native-qualification"
+          if test -d "$evidence"; then
+            sudo chown -hR "$(id -u):$(id -g)" "$evidence"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && matrix.arch == 'amd64'
         with:
