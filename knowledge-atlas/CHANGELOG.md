@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.1](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.8.0...knowledge-atlas-v0.8.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **knowledge-atlas:** preserve capture admission state across recovery ([#201](https://github.com/sergesha/claude-essentials/issues/201)) ([e304fd0](https://github.com/sergesha/claude-essentials/commit/e304fd0744fcc0938a2d799ad12d9b3dc914949e))
+* **knowledge-atlas:** retain disputed revisions across retries and update runtime dependencies ([#193](https://github.com/sergesha/claude-essentials/issues/193)) ([3f74afe](https://github.com/sergesha/claude-essentials/commit/3f74afe541ec083d1f866451883e1ab4b08bb429))
+
 ## [0.8.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.7.0...knowledge-atlas-v0.8.0) (2026-12-11)
 
 
