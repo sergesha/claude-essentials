@@ -25,9 +25,29 @@ jobs:
       atlas_tag: ${{ steps.release.outputs['knowledge-atlas--tag_name'] }}
       atlas_version: ${{ steps.release.outputs['knowledge-atlas--version'] }}
     steps:
+      - name: Check out release patch and tests
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check out original Release Please Action
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: googleapis/release-please-action
+          ref: 5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1, Release Please 17.3.0
+          path: .release-please-action
+          persist-credentials: false
+
+      - name: Verify and patch Release Please Action
+        run: |
+          python3 -m unittest discover -s tools/release_please -p 'test_*.py' -v
+          python3 tools/release_please/patch_action.py .release-please-action/dist/index.js
+          node --check .release-please-action/dist/index.js
+
       # Maintain and publish one release PR per package.
       - id: release
-        uses: googleapis/release-please-action@v4
+        uses: ./.release-please-action
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
