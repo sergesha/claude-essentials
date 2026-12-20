@@ -83,6 +83,20 @@ def repository_web_url(path):
     return "https://github.com/" + path.replace("/security-advisories/", "/security/advisories/")
 
 
+def xz_documentation_reference(link, ghsa):
+    """Recognize XZ's anchored project documentation, never as an alias source."""
+    match = re.fullmatch(r"https://tukaani\.org/xz/#_(?P<anchor>[a-z0-9]+(?:_[a-z0-9]+)*)", link)
+    if not match or not ghsa:
+        return False
+    anchor = match["anchor"]
+    # Some project anchors prefix the description with the same GHSA. Other
+    # identifier-like anchors are ambiguous and must still fail closed.
+    prefix = ghsa.lower().replace("-", "_") + "_"
+    if anchor.startswith(prefix):
+        anchor = anchor[len(prefix):]
+    return bool(anchor) and not re.search(r"(?:^|_)(?:cve|ghsa|pysec|rustsec|go|osv|mal|temp|dsa|dla)_", anchor)
+
+
 def debian_issue(raw, identifier):
     """Read the identity table and bare advisory links from this generated tracker issue."""
     try:
@@ -123,19 +137,30 @@ def debian_issue(raw, identifier):
             links.extend((a.get("href", ""), "".join(a.itertext())) for a in child.iter("a"))
         line += child.tail or ""
     lines.append((line.strip(), links))
-    upstream = []
+    upstream, documentation = [], []
     for line, links in lines:
         demand(not STRUCTURED_ID.match(line), "unrecognized Debian notes identifier")
         for link, label in links:
             match = WEB_ADVISORY.fullmatch(link)
             if match and line == label == link and len(links) == 1 and leading and match["ghsa"] == leading[1]:
                 upstream.append(match["repo"] + "/security-advisories/" + match["ghsa"])
+            elif line == label == link and len(links) == 1 and leading and xz_documentation_reference(link, leading[1]):
+                documentation.append(link)
             else:
                 demand(re.fullmatch(r"https://github\.com/" + REPO + r"/commit/[0-9a-f]{40}", link) or
                        re.fullmatch(r"https://lists\.gnu\.org/archive/html/[^/]+/[0-9-]+/msg[0-9]+\.html", link),
                        "unrecognized or ambiguous Debian issue reference")
     demand(len(upstream) == (1 if leading else 0), "Debian description lacks a matching unique advisory link")
-    return {"name": identifier, "description": description, "repository_advisory": upstream[0] if upstream else None}
+    # Accept a supplementary XZ documentation link only alongside the unique
+    # identity-bearing advisory from that project's own GitHub repository.
+    # resolve() must still confirm the published typed GHSA and traverse OSV.
+    demand(not documentation or (len(documentation) == 1 and len(upstream) == 1 and
+           upstream[0].startswith("tukaani-project/xz/security-advisories/")),
+           "XZ documentation reference lacks a unique matching repository advisory")
+    record = {"name": identifier, "description": description, "repository_advisory": upstream[0] if upstream else None}
+    if documentation:
+        record["documentation_references"] = documentation
+    return record
 
 
 def equivalents(source, identifier, record):
