@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.10](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.9...speciflow-v0.8.10) (2026-12-20)
+
+
+### Bug Fixes
+
+* **knowledge-atlas:** retain disputed revisions across retries and update runtime dependencies ([#193](https://github.com/sergesha/claude-essentials/issues/193)) ([3f74afe](https://github.com/sergesha/claude-essentials/commit/3f74afe541ec083d1f866451883e1ab4b08bb429))
+
 ## [0.8.9](https://github.com/sergesha/claude-essentials/compare/speciflow-v0.8.8...speciflow-v0.8.9) (2026-12-17)
 
 
