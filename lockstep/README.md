@@ -188,6 +188,9 @@ can use `--runner codex`. `reviewed-change` assumes a Python project with `src/`
 `tests/`, and `pytest` available on the configured direct-local command PATH.
 Its verification checks the pinned command's exit status; it does not impose a
 separate skipped-test limit or prove that the tests cover the requested change.
+The `writes` entries on `tests` and `implement` limit which paths can change.
+Both steps allow an unchanged snapshot, so review the actual diff before
+authorizing publication.
 
 Start a recipe with `scenario_start`, then repeat:
 
@@ -208,8 +211,9 @@ machine-checked.
 
 When status includes `parallel_progress.steps`, each entry describes eligible
 pending manual work and carries its exact step selector. The overall `owner`
-and `next_action` remain authoritative: while the engine owns the run, follow
-its wait instruction before editing or submitting evidence. For an ambiguous
+and `next_action` remain authoritative. Only edit and submit evidence for worker
+turns. When the engine owns the run, follow `scenario_wait` for ongoing work or
+[request owner consent](#artifact-publication-and-consent) when prompted. For an ambiguous
 abort or escalation, supply the intended `step` to the MCP tool, or `--step`
 to the corresponding CLI command.
 
@@ -230,6 +234,12 @@ Replace `{}` with the current step's required evidence. Use
 `lockstep scenario escalate RUN_ID 'reason' --session-id terminal-worker --step STEP`
 when that lifecycle transition is intended. In a plugin host, MCP plus its
 PostToolUse hook establishes the host session binding instead.
+
+Worker submissions require a live binding. The default window is 30 minutes
+from the last binding refresh (`LOCKSTEP_SESSION_STALE_MINUTES`). A matching
+PreToolUse policy check can refresh a live binding. Status polls and worker
+submissions do not refresh it. For longer CLI sessions, configure the window
+consistently before starting the run.
 
 ## Owner runtime setup
 
@@ -340,8 +350,11 @@ succeed together. Publication consent remains a separate interactive action.
 
 ## Artifact publication and consent
 
-Publication stops at an accept step. From the project directory, the owner can
-preview and issue consent with:
+When an accept step is ready, `scenario_status` shows `running`, owner
+`engine`, and `next_action: request_owner_consent`. Waiting alone cannot
+advance that step. Give the owner the returned `run_id` and `step`. From the
+project directory, the owner can inspect the exact commitment and issue consent
+with the following command.
 
 ```bash
 lockstep consent issue --run RUN_ID --step STEP_ID
@@ -352,7 +365,10 @@ confirmation. The bearer token is shown once and is stored only by its hash.
 Redeem it with `lockstep consent accept`, or through the token-bearing MCP
 acceptance tool. Acceptance is bound to the artifact, producer coordinate,
 destination, transformation, audience, project, run, and step; retries return
-the same durable receipt and cannot retarget the consent.
+the same durable receipt and cannot retarget the consent. A successful
+acceptance response includes the accepted `artifact_ref`. Check
+`scenario_status` again for any further consent step or terminal outcome.
+Status itself never includes the artifact reference.
 
 ## Configuration and recovery
 

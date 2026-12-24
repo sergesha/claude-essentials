@@ -21,6 +21,7 @@ PUBLIC_STATUSES = frozenset(
     {"starting", "awaiting", "running", "completed", "escalated", "aborted"}
 )
 MAX_STATUS_PENDING = 128
+REQUEST_OWNER_CONSENT = "request_owner_consent"
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,30 @@ def _worker_brief(interrupt: NativeInterrupt) -> dict[str, Any]:
     return brief
 
 
+def _effect_progress(
+    interrupt: NativeInterrupt, raw: dict[str, Any], effects: object
+) -> tuple[str, str, str | None]:
+    """Trust a phase only for this exact pending effect."""
+    try:
+        descriptor = parse_effect_descriptor(raw)
+        effect_id = derive_effect_id(interrupt.coordinate, descriptor.digest)
+        record = effects.get(effect_id)
+        if (
+            record.coordinate != interrupt.coordinate
+            or record.descriptor_digest != descriptor.digest
+            or record.effect_kind != descriptor.kind
+        ):
+            raise ValueError("effect record mismatch")
+        deadline = record.deadline_at
+        return (
+            descriptor.logical_id,
+            str(record.phase),
+            None if deadline is None else deadline.isoformat(),
+        )
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return str(raw.get("logical_id") or ""), "unregistered", None
+
+
 def _parallel_projection(
     binding: RunBinding, snapshot: NativeSnapshot, effects: object
 ) -> ScenarioStatus | None:
@@ -114,6 +139,7 @@ def _parallel_projection(
     operations: list[str] = []
     deadlines: list[str | None] = []
     engine_owned = False
+    consent_step = None
     worker_steps: list[str] = []
     briefs: list[dict[str, Any]] = []
     for interrupt in snapshot.pending:
@@ -131,25 +157,12 @@ def _parallel_projection(
             phases["worker"] = phases.get("worker", 0) + 1
             deadlines.append(None)
             continue
-        try:
-            descriptor = parse_effect_descriptor(raw)
-            logical_id = str(getattr(descriptor, "logical_id", ""))
-            effect_id = derive_effect_id(interrupt.coordinate, descriptor.digest)
-            record = effects.get(effect_id)
-            if (
-                record.coordinate != interrupt.coordinate
-                or record.descriptor_digest != descriptor.digest
-            ):
-                raise ValueError("effect record mismatch")
-            phase = str(record.phase)
-            deadline = record.deadline_at
-        except (AttributeError, KeyError, TypeError, ValueError):
-            logical_id = str(raw.get("logical_id") or "")
-            phase = "unregistered"
-            deadline = None
+        logical_id, phase, deadline = _effect_progress(interrupt, raw, effects)
         operations.append(logical_id)
         phases[phase] = phases.get(phase, 0) + 1
-        deadlines.append(None if deadline is None else deadline.isoformat())
+        deadlines.append(deadline)
+        if raw.get("kind") == "accept" and phase == "prepared" and not consent_step:
+            consent_step = logical_id
         if raw.get("kind") != "manual" or phase != "prepared":
             engine_owned = True
         else:
@@ -172,7 +185,8 @@ def _parallel_projection(
             "running",
             binding.public_run_id,
             "engine",
-            "scenario_wait",
+            REQUEST_OWNER_CONSENT if consent_step else "scenario_wait",
+            step=consent_step,
             annotations=(("parallel_progress", progress),),
         )
     step = next((value for value in worker_steps if value), None)
@@ -311,6 +325,17 @@ def _single_pending_projection(
             annotations=(*child_annotations, *_worker_brief(interrupt).items()),
         )
     kind = descriptor.get("kind")
+    if kind == "accept":
+        step, phase, _ = _effect_progress(interrupt, descriptor, effects)
+        if phase == "prepared":
+            return ScenarioStatus(
+                "running",
+                binding.public_run_id,
+                "engine",
+                REQUEST_OWNER_CONSENT,
+                step=step,
+                annotations=child_annotations,
+            )
     if kind == "manual":
         return _manual_projection(
             binding, interrupt, descriptor, effects, child_annotations

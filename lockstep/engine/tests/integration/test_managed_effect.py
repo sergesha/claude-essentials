@@ -602,6 +602,17 @@ def test_reviewed_change_survives_restart_and_publishes_only_with_fresh_consent(
     reopened = Engine.command(owner_state, recipes)
     try:
         reopened.scenario_recover(str(project), limit=128)
+        projection = Engine.observe(owner_state, recipes)
+        try:
+            assert projection.status(run_id, str(project)) == {
+                "status": "running",
+                "owner": "engine",
+                "next_action": "request_owner_consent",
+                "step": accept_step,
+                "run_id": run_id,
+            }
+        finally:
+            projection.close()
         preview = reopened.preview_publication_consent(
             run_id,
             accept_step,
@@ -617,10 +628,12 @@ def test_reviewed_change_survives_restart_and_publishes_only_with_fresh_consent(
         assert stored.commitment.to_dict() == preview
         assert stored.receipt_digest is None
 
-        reopened.scenario_accept_artifact(
+        accepted = reopened.scenario_accept_artifact(
             issued.token,
             project=str(project),
         )
+        assert accepted["artifact_ref"] == artifact_ref
+        assert issued.token not in repr(accepted)
         result = _wait_for_public_terminal(reopened, project, run_id)
         redeemed = reopened.authority.inspect_token(issued.token)
         assert redeemed.receipt_digest is not None
@@ -981,7 +994,8 @@ def test_public_acceptance_rejects_every_wrong_commitment_without_mutation(
         issued = command.issue_publication_consent(
             run_id, accept_step, preview["digest"], project=str(project)
         )
-        command.scenario_accept_artifact(issued.token, project=str(project))
+        accepted = command.scenario_accept_artifact(issued.token, project=str(project))
+        assert accepted["artifact_ref"] == preview["artifact_ref"]
         completed = _wait_for_public_terminal(command, project, run_id)
         assert (project / ".lockstep" / "review.md").read_bytes() == artifact_bytes
         command.close()
@@ -1002,7 +1016,7 @@ def test_public_acceptance_rejects_every_wrong_commitment_without_mutation(
             )
             assert (
                 command.scenario_accept_artifact(issued.token, project=str(project))
-                == completed
+                == {**completed, "artifact_ref": preview["artifact_ref"]}
             )
             assert (
                 _durable_authority_surface(command, project, run_id, owner_state)

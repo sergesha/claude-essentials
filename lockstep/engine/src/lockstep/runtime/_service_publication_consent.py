@@ -77,9 +77,10 @@ class _ServicePublicationConsent:
                 )
             except EffectAuthorityDenied as exc:
                 raise LockstepError("invalid or stale publication consent") from exc
-            return self._drive_engine_owned(
+            status = self._drive_engine_owned(
                 commitment.public_run_id, binding=binding
-            ).to_dict()
+            )
+            return {**status.to_dict(), "artifact_ref": commitment.artifact_ref}
 
     def revoke_publication_consents(self, *, project: str) -> int:
         self._activate_writable_core()

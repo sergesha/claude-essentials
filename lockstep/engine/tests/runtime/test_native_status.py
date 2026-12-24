@@ -231,3 +231,67 @@ def test_pinned_status_exposes_only_compiler_logical_command_and_ledger_phase():
     assert "secret-snapshot-ref" not in rendered
     assert "workspace_path" not in rendered
     assert "environment" not in rendered
+
+
+def _acceptance(step, phase, effects):
+    raw = {
+        "schema": "lockstep.effect/v1",
+        "kind": "accept",
+        "logical_id": step,
+        "artifact_handle": "review.report",
+        "producer_result_state_key": "review_result",
+        "declared_name": "report",
+        "destination": "docs/review.md",
+        "transformation": "identity",
+        "audience": "local-project",
+        "verdict": "PASS",
+        "result_schema": "lockstep.acceptance-result/v1",
+    }
+    coordinate = NativeCoordinate("thread-1", "cp-1", "", "task-1", step)
+    descriptor = parse_effect_descriptor(raw)
+    effects[derive_effect_id(coordinate, descriptor.digest)] = SimpleNamespace(
+        coordinate=coordinate,
+        descriptor_digest=descriptor.digest,
+        effect_kind="accept",
+        phase=phase,
+        deadline_at=None,
+    )
+    return NativeInterrupt(coordinate, {"lockstep_effect": raw})
+
+
+def test_consent_handoff_requires_a_matching_prepared_acceptance():
+    effects = {}
+    pending = _acceptance("accept-review", EffectPhase.PREPARED, effects)
+    snapshot = NativeSnapshot(values={}, pending=(pending,))
+    assert project_status(_binding(), snapshot, (), {}).next_action == "scenario_wait"
+    record = next(iter(effects.values()))
+    for field, invalid in (
+        ("effect_kind", "manual"),
+        ("phase", EffectPhase.SEALED),
+        ("descriptor_digest", "b" * 64),
+        ("coordinate", None),
+    ):
+        original = getattr(record, field)
+        setattr(record, field, invalid)
+        assert project_status(_binding(), snapshot, (), effects).next_action == "scenario_wait"
+        setattr(record, field, original)
+    assert project_status(_binding(), snapshot, (), effects).to_dict() == {
+        "status": "running",
+        "run_id": "run-1",
+        "owner": "engine",
+        "next_action": "request_owner_consent",
+        "step": "accept-review",
+    }
+
+
+def test_parallel_consent_handoff_selects_only_a_prepared_acceptance():
+    effects = {}
+    sealed = _acceptance("accept-first", EffectPhase.SEALED, effects)
+    ready = _acceptance("accept-second", EffectPhase.PREPARED, effects)
+    snapshot = NativeSnapshot(values={}, pending=(sealed, ready))
+    public = project_status(_binding(), snapshot, (), effects).to_dict()
+    assert public["owner"] == "engine"
+    assert public["next_action"] == "request_owner_consent"
+    assert public["step"] == "accept-second"
+    assert public["parallel_progress"]["phases"] == {"prepared": 1, "sealed": 1}
+    assert "docs/review.md" not in repr(public)

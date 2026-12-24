@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from lockstep.runtime.catalog import RunBinding
-from lockstep.runtime.status import ScenarioStatus
+from lockstep.runtime.status import REQUEST_OWNER_CONSENT, ScenarioStatus
 
 
 def _matching_stop_runs(
@@ -44,7 +44,13 @@ def _render_stop_decision(
 ) -> tuple[int, str]:
     lines = []
     for binding, status in matches:
-        if status.status == "awaiting":
+        if status.next_action == REQUEST_OWNER_CONSENT:
+            lines.append(
+                f"lockstep: run {binding.public_run_id} needs owner consent "
+                f"for publication at step {status.step!r}. Report the run and "
+                "step to the owner. Never ask for the token in chat."
+            )
+        elif status.status == "awaiting":
             lines.append(
                 f"lockstep: active run(s) awaiting a report — "
                 f"{binding.public_run_id} (step: {status.step}). Report the step "

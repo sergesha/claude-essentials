@@ -272,3 +272,25 @@ def test_doctor_bounds_namespace_discovery_without_blocking_normal_project_obser
     assert "original exact project directory identity" in report
     assert "Do not delete transaction.json manually" in report
     assert tree_image(state) == before
+
+
+def test_consent_handoff_does_not_request_a_new_run_or_worker_submission(
+    tmp_path, monkeypatch
+):
+    from lockstep.runtime.catalog import RunBinding
+    from lockstep.runtime.status import ScenarioStatus
+
+    binding = RunBinding("run-1", "thread-1", "a" * 64, "b" * 64, str(tmp_path))
+    status = ScenarioStatus(
+        "running", "run-1", "engine", "request_owner_consent", step="accept-5"
+    )
+    monkeypatch.setattr(
+        "lockstep.runtime.hooks.read_only_statuses", lambda _: ((binding, status),)
+    )
+    (tmp_path / "runtime.sqlite").touch()
+    _, raw = hook_stop({}, tmp_path, str(tmp_path))
+    for text in (json.loads(raw)["reason"], hook_session_start(tmp_path, str(tmp_path))):
+        assert "owner consent" in text
+        assert "run-1" in text and "accept-5" in text
+        assert "scenario_done" not in text
+        assert "fresh run" not in text
