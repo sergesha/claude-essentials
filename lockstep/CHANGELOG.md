@@ -6,6 +6,13 @@
 
 - Add a Codex plugin adapter, shared policy hooks, and Codex one-shot/fractal runner support while preserving Claude Code compatibility.
 
+## [0.3.2](https://github.com/sergesha/claude-essentials/compare/lockstep-v0.3.1...lockstep-v0.3.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **lockstep:** surface pending owner consent and return accepted artifact references ([#206](https://github.com/sergesha/claude-essentials/issues/206)) ([08d22e4](https://github.com/sergesha/claude-essentials/commit/08d22e48900d368b46147555feab5cb5c555800d))
+
 ## [0.3.1](https://github.com/sergesha/claude-essentials/compare/lockstep-v0.3.0...lockstep-v0.3.1) (2026-09-26)
 
 
