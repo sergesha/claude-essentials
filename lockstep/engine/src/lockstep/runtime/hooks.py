@@ -69,6 +69,7 @@ from lockstep.runtime.config import (
     session_stale_minutes as _session_stale_minutes,
 )
 from lockstep.runtime.hook_projection import read_only_statuses
+from lockstep.runtime.status import REQUEST_OWNER_CONSENT
 from lockstep.runtime.owner_state import (
     StorageLimitExceeded,
     take_bounded,
@@ -155,6 +156,12 @@ def hook_session_start(state_dir: Path, cwd: str) -> str:
 
         lines = []
         for run_binding, status in matches:
+            if status.next_action == REQUEST_OWNER_CONSENT:
+                lines.append(
+                    f"lockstep: run {run_binding.public_run_id} needs owner consent "
+                    f"for publication at step {status.step!r} — check via scenario_status"
+                )
+                continue
             session_binding = sessions.read_binding(
                 state_dir, run_binding.public_run_id
             )

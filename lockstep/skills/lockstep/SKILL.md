@@ -41,7 +41,10 @@ verification needs neither AI CLI, model, nor AI home.
    schema/checks. Also inspect `artifact_contract` and `writes` when present.
    Keep the run id and exact step name. With `parallel_progress.steps`, read
    each pending brief separately; the overall owner and next action still
-   determine whether work may proceed. Wait while the engine owns the run.
+   determine whether work may proceed. While the engine owns the run, wait
+   only for `scenario_wait`. For `request_owner_consent`, report the run id
+   and step to the owner and follow the publication instructions below.
+   Check status again after consent. Only submit work on a worker turn.
 3. Perform only the requested work in the active project.
 4. Call `scenario_done(run_id, step, evidence)` with values that satisfy the
    declared schema. Evidence paths are project-relative.
