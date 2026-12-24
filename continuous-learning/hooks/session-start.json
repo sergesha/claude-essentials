@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo '🧭 continuous-learning: end each completed task with a learn: line — \"learn: none\", or if a tool/API/workflow behaved unexpectedly and it changes future approach: \"learn: [slug] surprise → what to change\" (then mem_save it: text=that line, label=the bare slug, tagged continuous-learning; dedup via mem_search first; skip silently if memory is unavailable). No status fields, no instance specifics (hosts/IPs/paths/tokens) — abstract to technique. Use the continuous-learning skill to promote accumulated findings into versioned project docs.'"
+            "command": "echo '🧭 continuous-learning: end each completed task with \"learn: none\" or \"learn: [slug] surprise → what to change\" for a reusable finding. Omit hosts, IPs, paths, tokens and scope names. Use the project namespace and preserve assigned scope and shared on every memory call. Outside --dry-run, dedup via mem_search with the continuous-learning tag, then mem_save only new findings (text=[slug] surprise → what to change, label=bare slug, tags=\"continuous-learning\"). Skip capture silently if memory or the project namespace is unavailable. Use the continuous-learning skill for promotion.'"
           }
         ]
       }

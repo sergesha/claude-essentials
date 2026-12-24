@@ -6,9 +6,8 @@ description: Use when capturing a finding mid-work (a tool, API, or workflow jus
 # Continuous Learning
 
 Capture surprises while working, then periodically promote them into this project's own
-versioned docs. **Memory holds only OPEN findings; git is the only record of what was learned
-and fixed.** A finding's presence in memory *is* its "open" status — there is no other status,
-and nothing stays in memory once it's handled.
+versioned docs. **Memory holds only OPEN findings. Git records implemented changes.**
+A finding’s presence in memory is its only status.
 
 ## Invocation
 
@@ -18,14 +17,15 @@ remain automatic guidance from the SessionStart hook.
 
 ## Prerequisite: a namespaced redis-memory connection
 
-This skill's `mem_save`/`mem_list` calls use whatever scope the installing client's own
-`redis-memory-mcp` connection defaults to (default `shared: false`). **Only install this on a
-client that has its own `NAMESPACE` set.** Without one, `shared: false` and `shared: true`
-resolve to the *same* base pool — findings land in the general shared memory alongside
-unrelated facts, get surfaced by other agents' generic `mem_search`/`mem_list` calls as noise,
-and `/learn` run from a different project could see (and wrongly promote) another project's
-findings. A per-project `NAMESPACE` isolates findings the same way it isolates everything else
-that client saves — no separate configuration needed here.
+Only install and run with a project-specific `NAMESPACE`. If it is missing, skip
+capture and stop promotion. Without a namespace, the default area coincides with the
+shared pool and can contain other projects' findings.
+
+On **every** call, including automatic capture, deduplication and cleanup, preserve
+the exact `scope` and `shared` selection assigned by the user or host. Without an
+assignment, omit `scope` and use the existing project default (`shared=false`).
+Never fall back to another area on a miss or error. Keep scope names out of
+findings and output. In the examples below, `**area` stands for these arguments.
 
 ## Capture
 
@@ -46,29 +46,53 @@ is what keeps the finding scannable during triage instead of cut mid-sentence.
 `continuous-learning` — that fixed tag is the only thing `/learn` searches by. Topic tags are
 fine *alongside* it, never *instead of* it.
 
-**Before saving**: `mem_search` for the same finding first — dedup, don't create near-duplicates.
+**Before saving**: check for duplicates with
+`mem_search(query=text, tags="continuous-learning", **area)`.
+If new, call `mem_save(text=text, label=slug, tags="continuous-learning", **area)`
+with the finding text without the checkpoint prefix `learn:`. Never save
+`learn: none`. Skip capture and deduplication entirely during `--dry-run`.
 
 Best-effort: if memory is unavailable, skip silently — never block the task on it.
 
 ## `/learn` — promote findings into this project
 
-1. Load open findings (`mem_list`/`mem_search` tag `continuous-learning`). None → report and stop.
-2. **Triage honestly** — real / already-fixed / not-a-defect. Read the target file(s) and git
-   history first; don't manufacture work.
-3. **Draft a changeset** — concrete edits to this project's own skills/docs/commands, each tied
-   to a specific finding.
-4. **Present the full changeset for approval. Apply nothing first** — even "obvious, reversible"
-   edits go in the changeset, not straight to disk. With `--dry-run`, stop here without
-   applying, committing or deleting findings.
-5. On approval: apply, commit (standard trailer), then **`mem_delete` every processed finding —
-   implemented OR rejected — and save nothing in its place.**
+### Inventory and preview
+
+Start with `mem_list(tag="continuous-learning", limit=20, **area)`. If the result
+fills the limit, double the limit and repeat until fewer entries return. Each
+response starts at the newest record. Deduplicate by full UUID. Report an
+incomplete inventory if a tool or context limit prevents finishing. Only a
+successful empty list means there are no findings. If empty, report and stop.
+
+With `--dry-run`, use only this list. Search refreshes TTLs. List entries show
+at most 100 characters of text and omit the code field. Explain this limitation.
+Mark potentially truncated or unverifiable entries as incomplete and defer them.
+Preview only what the list and project history support. Stop without capture,
+edits, commits or cleanup.
+
+### Full review
+
+1. For each listed finding, use `mem_search(query=label, tags="continuous-learning", **area)`
+   to read its full text and any code. Search refreshes TTLs on all hits. Match the
+   full UUID and exact tag in the results. If the full record cannot be verified,
+   report it as deferred and leave it open. Never act on the nearest match alone.
+2. Check target files and git history. For each verified finding, propose a concrete
+   edit or explain why it is already fixed or not a defect. Present the complete
+   changeset and proposed deletions by UUID for approval before changing anything.
+3. Apply approved edits and commit them (standard trailer). Only after the commit succeeds
+   may you clean up implemented findings. If applying or committing fails, stop before
+   cleanup. For rejected findings require explicitly approved rejection and deletion,
+   even when there are no edits to commit.
+4. Call `mem_delete(memory_id=full_uuid, **area)` only for approved, processed IDs.
+   Report failed deletions. Leave deferred and unapproved findings open and save
+   no replacement records.
 
 ## Lifecycle
 
 | State | Action |
 |---|---|
 | **Open** | `mem_save`, tagged `continuous-learning` — surfaced by `/learn` |
-| **Processed** (implemented *or* rejected) | `mem_delete`. Nothing replaces it. Git is the record. |
+| **Processed** (committed or explicitly rejected) | Delete only as approved above. Nothing replaces it. |
 
 ## Rationalizations — STOP
 
@@ -76,7 +100,7 @@ Best-effort: if memory is unavailable, skip silently — never block the task on
 |---|---|
 | "I'll tag it by topic instead (`foo-cli`, `gotcha`, ...) — more useful for search." | Topic tags are fine *in addition*, never *instead of* `continuous-learning` — without that exact tag, `/learn` never finds it. |
 | "I'll write the full story, not just the terse line — more context is better." | The one-line `[slug] surprise → what to change` is for scanning many findings at triage time. Put detail in the `code`/body field if truly needed, not the headline. |
-| "I'll save a `resolved`/`validated`/`done` record so memory reflects reality." | No. Processed = deleted. The commit is the record. A resolution record re-pollutes `mem_search` and rebuilds the stale-memory dependency this workflow deliberately avoids. |
+| "I'll save a `resolved`/`validated`/`done` record so memory reflects reality." | No. Processed = deleted. Git records implemented changes. A resolution record re-pollutes `mem_search` and rebuilds the stale-memory dependency this workflow deliberately avoids. |
 | "The hostname is just a 'confirmed on' data point, not a key fact." | Still instance-specific. Findings carry zero instance specifics. Abstract it. |
 | "These edits are low-risk and reversible — I'll just apply them." | `/learn` drafts the whole changeset and gets approval before applying or committing. No self-apply. |
 
@@ -88,5 +112,4 @@ Best-effort: if memory is unavailable, skip silently — never block the task on
 - Applying or committing `/learn` edits before the full changeset was approved.
 - Keeping a handled finding "for the record."
 
-All of these mean: fix the tag/format, strip the specifics, or delete the processed finding and
-save nothing in its place.
+Correct the format before saving. Follow the approval and cleanup rules above.
