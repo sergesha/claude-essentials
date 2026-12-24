@@ -62,11 +62,18 @@ cannot provide the automatic startup reminder.
 | Propose promotion | `/learn` | `$continuous-learning promote` |
 | Preview only | `/learn --dry-run` | `$continuous-learning promote --dry-run` |
 
-Promotion reads findings tagged `continuous-learning`, reviews the project and
-git history, and presents a complete changeset for approval. Nothing is applied
-or committed before approval. Dry-run also leaves findings untouched. After an
-approved promotion, processed findings (including rejected ones) are deleted;
-no replacement "resolved" records are saved.
+Both clients keep the assigned `scope` and `shared` selection across capture,
+review and deletion. With no assignment they use the usual project namespace.
+
+Preview lists findings tagged `continuous-learning` without refreshing their
+expiry. It skips automatic capture and reports limitations of the listing
+(100 characters of text, no code). A full review uses semantic search, which
+refreshes expiry on hits. It defers any finding it cannot verify by exact ID.
+
+Review checks the project and git history and presents edits and proposed
+deletions for approval. Implemented findings are eligible for deletion only after
+a successful commit. Rejected findings require explicit approval to discard.
+No replacement records are saved.
 
 The automatic part is an instruction injected at SessionStart, not a background
 collector or a Stop-hook enforcer. The agent performs capture and checkpoints
@@ -78,7 +85,7 @@ requirements for memory writes or project changes.
 
 For cross-client reuse, use the same Redis database and namespace. Learned project
 documentation is reused from git; unprocessed findings remain in the same Redis
-namespace and retain their existing TTL. No new storage format or policy is added.
+namespace under the existing TTL policy. No new storage format or policy is added.
 
 ## Upgrade
 

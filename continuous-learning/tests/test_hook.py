@@ -29,6 +29,11 @@ class StartupReminderTests(unittest.TestCase):
                 self.assertIn("learn: none", context)
                 self.assertIn("mem_save", context)
                 self.assertIn("continuous-learning", context)
+                self.assertIn("scope", context)
+                self.assertIn("shared", context)
+                self.assertIn('tags="continuous-learning"', context)
+                self.assertIn("text=[slug]", context)
+                self.assertIn("--dry-run", context)
 
 
 if __name__ == "__main__":
