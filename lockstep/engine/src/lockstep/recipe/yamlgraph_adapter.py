@@ -641,9 +641,14 @@ def open_native_app_readonly(
         if tables != {"checkpoints", "writes"}:
             raise RuntimeError("native checkpoint schema is missing")
         checkpointer = SqliteSaver(connection)
-        # The schema was verified above.  SqliteSaver otherwise calls setup()
-        # from its first read and attempts DDL/PRAGMA writes on this read-only
-        # connection.
+        # SqliteSaver 3.2.0 adds writes.task_path during setup(). Do not run
+        # its write-side migration from a hook/doctor read-only snapshot.
+        # Match the saver's own legacy-read fallback for databases created
+        # by 3.1.x. The writable opener still runs the upstream migration.
+        checkpointer._has_task_path = any(
+            row[1] == "task_path"
+            for row in connection.execute("PRAGMA table_info(writes)")
+        )
         checkpointer.is_setup = True
         return NativeApp(
             graph.compile(checkpointer=checkpointer),

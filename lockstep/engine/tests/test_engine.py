@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -44,6 +46,53 @@ def test_engine_is_state_free_service_delegate_and_restarts_from_native_checkpoi
         "completed"
     )
     restarted.close()
+
+
+
+def test_legacy_sqlite_pending_run_is_readable_and_resumes_after_upgrade(tmp_path):
+    """3.1.x had no writes.task_path; observing an existing run must not migrate it."""
+    state = tmp_path / "state"
+    project = tmp_path / "project"
+    project.mkdir()
+    recipes = _recipes(tmp_path)
+    first = Engine.command(state, recipes)
+    started = first.start("native-parent-direct", {}, str(project))
+    run_id = started["run_id"]
+    sessions.touch(state, run_id, "session-1", 30)
+    first.close()
+
+    database = state / "checkpoints" / "native.sqlite"
+    # Recreate the schema used by langgraph-checkpoint-sqlite 3.1.x while
+    # retaining the actual pending child checkpoint and its recorded writes.
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("ALTER TABLE writes DROP COLUMN task_path")
+        connection.commit()
+    before = database.read_bytes()
+    observer = Engine.observe(state, recipes)
+    try:
+        assert observer.status(run_id, str(project))["status"] == "awaiting"
+    finally:
+        observer.close()
+    assert database.read_bytes() == before
+    with closing(sqlite3.connect(database)) as connection:
+        assert "task_path" not in {row[1] for row in connection.execute("PRAGMA table_info(writes)")}
+
+    restarted = Engine.command(state, recipes)
+    try:
+        completed = restarted.done(
+            run_id, "answer", {"answer": "yes"},
+            session_id="session-1", project=str(project),
+        )
+        assert completed["status"] == "completed"
+    finally:
+        restarted.close()
+    with closing(sqlite3.connect(database)) as connection:
+        assert "task_path" in {row[1] for row in connection.execute("PRAGMA table_info(writes)")}
+    observer = Engine.observe(state, recipes)
+    try:
+        assert observer.status(run_id, str(project))["status"] == "completed"
+    finally:
+        observer.close()
 
 
 def test_worker_resume_requires_current_session_binding(tmp_path):
