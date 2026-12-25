@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.8.1...knowledge-atlas-v0.9.0) (2026-12-25)
+
+
+### Features
+
+* **knowledge-atlas:** upgrade native search, OpenWiki and MCP SDK v2 ([#211](https://github.com/sergesha/claude-essentials/issues/211)) ([11cff9f](https://github.com/sergesha/claude-essentials/commit/11cff9ff38270e11e3b77d628952ceaa54182c2c))
+
 ## [0.8.1](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.8.0...knowledge-atlas-v0.8.1) (2026-12-19)
 
 
