@@ -8,5 +8,5 @@ esac
 lockstep_scripts_dir=${lockstep_script%/*}
 lockstep_plugin_root=${lockstep_scripts_dir%/*}
 
-uv sync --project "$lockstep_plugin_root/engine" --frozen
-uv run --project "$lockstep_plugin_root/engine" --no-sync lockstep-dependency-install
+uv sync --project "$lockstep_plugin_root/engine" --python 3.14 --frozen
+uv run --project "$lockstep_plugin_root/engine" --python 3.14 --no-sync lockstep-dependency-install

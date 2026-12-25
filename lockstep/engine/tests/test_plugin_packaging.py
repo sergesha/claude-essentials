@@ -75,12 +75,12 @@ def test_launcher_resolves_engine_but_preserves_caller_cwd(tmp_path):
     lines = result.stdout.splitlines()
     assert lines[0] == str(project)
     assert lines[1:] == [
-        "sync", "--project", str(ROOT / "engine"), "--frozen",
+        "sync", "--project", str(ROOT / "engine"), "--python", "3.14", "--frozen",
         str(project),
-        "run", "--project", str(ROOT / "engine"), "--no-sync",
+        "run", "--project", str(ROOT / "engine"), "--python", "3.14", "--no-sync",
         "lockstep-dependency-install",
         str(project),
-        "run", "--project", str(ROOT / "engine"), "--no-sync", "lockstep", "doctor",
+        "run", "--project", str(ROOT / "engine"), "--python", "3.14", "--no-sync", "lockstep", "doctor",
     ]
 
 

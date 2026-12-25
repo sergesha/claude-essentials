@@ -1,8 +1,8 @@
 diff --git a/yamlgraph/compile/edge_compiler.py b/yamlgraph/compile/edge_compiler.py
-index 7ae4e6a..4a7ff90 100644
+index c2c4c8e..eb8a0f9 100644
 --- a/yamlgraph/compile/edge_compiler.py
 +++ b/yamlgraph/compile/edge_compiler.py
-@@ -281,6 +281,19 @@ def _process_edge(
+@@ -258,6 +258,19 @@ def _process_edge(
      condition = edge.get("condition")
      edge_type = edge.get("type")
  
@@ -58,10 +58,10 @@ index 89ab963..c756162 100644
          route_labels = {target: key for key, target in routes.items()}
          for target in targets:
 diff --git a/yamlgraph/models/graph_schema.py b/yamlgraph/models/graph_schema.py
-index 133d359..8f970bd 100644
+index 2b101f0..a6b1d24 100644
 --- a/yamlgraph/models/graph_schema.py
 +++ b/yamlgraph/models/graph_schema.py
-@@ -27,12 +27,23 @@ __all__ = [
+@@ -46,12 +46,23 @@ def check_subgraph_node(node_name: str, node: dict[str, Any]) -> None:
  class EdgeConfig(BaseModel):
      """Configuration for a graph edge."""
  
@@ -86,7 +86,7 @@ index 133d359..8f970bd 100644
  
  class ObservabilityConfig(BaseModel):
      """Graph evidence posture (FR-807/FR-808)."""
-@@ -123,8 +134,10 @@ class GraphConfigSchema(BaseModel):
+@@ -192,8 +203,10 @@ class GraphConfigSchema(BaseModel):
          valid_nodes = set(self.nodes.keys()) | {"START", "END"}
  
          for edge in self.edges:

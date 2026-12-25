@@ -27,8 +27,9 @@ The repository ships Claude and Codex plugin manifests. Both start
 `scripts/lockstep-plugin`, which installs the pinned environment and then runs
 the same Python package. From a local checkout root, run
 `scripts/lockstep-install`, then verify that installed environment with
-`uv run --project engine --no-sync lockstep doctor`. Install Python 3.11 or
-newer and `uv` first; installation needs access to the locked dependencies.
+`uv run --project engine --no-sync lockstep doctor`. Install `uv` first. Lockstep targets Python 3.14 exclusively; `uv`
+selects or installs a compatible 3.14 interpreter. Installation needs access to the
+locked dependencies and, if necessary, the Python distribution.
 The installer creates `engine/.venv`; it does not add `lockstep` to your PATH.
 For the shell examples below, run this from the **lockstep plugin directory**
 (the directory containing this README), then change to your target project:

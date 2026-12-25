@@ -24,4 +24,4 @@ if [ "${LOCKSTEP_PLUGIN_HOST:-}" = codex ] && [ -z "${CODEX_HOME:-}" ]; then
 fi
 
 "$lockstep_plugin_root/scripts/lockstep-install"
-exec uv run --project "$lockstep_plugin_root/engine" --no-sync lockstep "$@"
+exec uv run --project "$lockstep_plugin_root/engine" --python 3.14 --no-sync lockstep "$@"

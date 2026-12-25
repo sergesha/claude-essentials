@@ -1,18 +1,33 @@
 {
   "schema": 1,
   "distribution": "yamlgraph",
-  "version": "0.6.0",
+  "version": "0.6.8",
   "upstream_repository": "https://github.com/sheikkinen/yamlgraph",
-  "upstream_issue": "https://github.com/sheikkinen/yamlgraph/issues/708",
+  "upstream_issue": null,
   "upstream_patch_comment": null,
-  "upstream_issue_body_sha256": "ea2c639312e272d50c5bd7e5e9f67236fa5f9dbf7ade19d522dc86d958dbf805",
+  "upstream_issue_body_sha256": null,
   "upstream_patch_sha256": null,
-  "patch_sha256": "8179b98ca58bd981803c030e76730d796c14642c26232beaa331a0b27ec3447d",
+  "patch_sha256": "610aa650c3fad56f988cdcc367976d5b58cc4d507ad58597894dda4571a5e4d3",
   "files": [
     {
-      "path": "yamlgraph/node_timeout.py",
-      "before_sha256": "35793f972886976580a71cad3bbe2b7923f6c544f05b9c9e8243efb8b4854920",
-      "after_sha256": "0651fb3e7fabb0eee83e25d23dd435dd8c592ad570fd56615d497490675717ed"
+      "path": "yamlgraph/compile/edge_compiler.py",
+      "before_sha256": "6f125d40ca4417c442ac6e6a3a6f67e9975e2df35706028e0a63682068433e90",
+      "after_sha256": "8ed69af20acf56b4b5c3c4337d67027add193884cf6d61ff680029160b4f1305"
+    },
+    {
+      "path": "yamlgraph/loop_detector.py",
+      "before_sha256": "9bc2bf2ae0b4e1e45ea460fcfea2ecc5c93d929406611c9b8498349bff210283",
+      "after_sha256": "b51ccb0e04341c526527579f93fb857c59a82d99b7649f48bee70cecef8e77ce"
+    },
+    {
+      "path": "yamlgraph/mermaid_export.py",
+      "before_sha256": "36082d64b09a41308fc4967c7f4d605df1dcb63e58eb6db2de1daed84c99ab0d",
+      "after_sha256": "c47319cac4260d67f626748cc458847da61fffdf5d585ce6ec41ca895b6fe250"
+    },
+    {
+      "path": "yamlgraph/models/graph_schema.py",
+      "before_sha256": "330cec71e346f8ecac8df1fd56aae3c35a23d624f5d0b927cfb4bfb47642e9a1",
+      "after_sha256": "e119b50498df5895520df78cfc4353ffb7b6afd1fc1f61c5da9ace551fe9e245"
     }
   ]
 }
