@@ -22,6 +22,8 @@ FILES = {
 
 class Runtime:
     def __init__(self):
+        # ONNX Runtime reads this setting during initialization.
+        os.environ['ORT_DISABLE_TELEMETRY'] = '1'
         from tokenizers import Tokenizer
         import onnxruntime as ort
         paths = {}

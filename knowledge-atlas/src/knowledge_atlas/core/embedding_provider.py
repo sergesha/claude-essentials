@@ -15,6 +15,9 @@ from ..storage import (check_init_stage, directory_lock, initialize_database, in
                        readonly_database, validate_database, verify_schema)
 
 
+GEMMA_BATCH_SIZE = 4
+
+
 VECTOR_SCHEMA = (
     'CREATE TABLE vectors (key TEXT PRIMARY KEY NOT NULL, artifact TEXT NOT NULL)',
     'CREATE TABLE vector_integrity (key TEXT PRIMARY KEY NOT NULL, sha256 TEXT NOT NULL)',
@@ -182,10 +185,15 @@ class EmbeddingProvider:
                 if any(info.get(k) != v for k, v in self.profile['profile']['endpoint'].items()):
                     raise ValueError('live Gemma endpoint does not match pinned profile')
                 final_inputs = [inputs[keys.index(k)] for k in missing]
-                started = time.monotonic()
-                self.stats['inference_calls'] += 1
-                vectors = raw_vectors(self.request('/embed', {'inputs': final_inputs, 'truncate': False}), len(missing))
-                self.stats['inference_seconds'] += time.monotonic() - started
+                # VectorLink batches can exceed the local Gemma request limit.
+                vectors = []
+                for start in range(0, len(final_inputs), GEMMA_BATCH_SIZE):
+                    batch = final_inputs[start:start + GEMMA_BATCH_SIZE]
+                    started = time.monotonic()
+                    self.stats['inference_calls'] += 1
+                    response = self.request('/embed', {'inputs': batch, 'truncate': False})
+                    self.stats['inference_seconds'] += time.monotonic() - started
+                    vectors.extend(raw_vectors(response, len(batch)))
                 for key, text, vector in zip(missing, final_inputs, vectors):
                     artifact = {'profile_id': self.profile['profile_id'], 'profile': self.profile['profile'],
                                 'role': role, 'input': text,
