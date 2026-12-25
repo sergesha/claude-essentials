@@ -6,6 +6,13 @@
 
 - Add a Codex plugin adapter, shared policy hooks, and Codex one-shot/fractal runner support while preserving Claude Code compatibility.
 
+## [0.4.0](https://github.com/sergesha/claude-essentials/compare/lockstep-v0.3.2...lockstep-v0.4.0) (2026-12-25)
+
+
+### Features
+
+* **lockstep:** update graph runtime and target Python 3.14 ([2ea6b6c](https://github.com/sergesha/claude-essentials/commit/2ea6b6c93ed160baa270057d14b5763c8536cbb6))
+
 ## [0.3.2](https://github.com/sergesha/claude-essentials/compare/lockstep-v0.3.1...lockstep-v0.3.2) (2026-12-24)
 
 
