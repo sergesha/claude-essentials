@@ -67,24 +67,24 @@ async def _cycle(package, config_path, native, root, host, profiles):
             arguments={'payload':payload,**({'atlas_id':atlas_id} if atlas_id else {}),**selection}
             if mutation:arguments.update(request_id=str(uuid.uuid4()),expected_publication=ready)
             response=await session.call_tool('atlas_'+action.replace('.','_'),arguments)
-            value=response.structuredContent
+            value=response.structured_content
             transcript.append({'action':action,'arguments':arguments,'response':value})
             (root/'mcp-actions.json').write_text(json.dumps(transcript,indent=2))
-            if response.isError and failure and 'operation_id' not in value:
+            if response.is_error and failure and 'operation_id' not in value:
                 assert value['error']['code'] == failure, value
                 return value
-            assert not response.isError, value
+            assert not response.is_error, value
             if not mutation:return value
             operation=value;deadline=time.monotonic()+1200
             while operation['state'] in ('queued','running'):
                 assert time.monotonic()<deadline, 'operation deadline; retained work must be inspected'
                 await asyncio.sleep(.5)
                 polled=await session.call_tool('atlas_operation_read',{'payload':{'operation_id':operation['operation_id']}})
-                operation=polled.structuredContent
-                if polled.isError:
+                operation=polled.structured_content
+                if polled.is_error:
                     transcript[-1]['completed_operation']=operation
                     (root/'mcp-actions.json').write_text(json.dumps(transcript,indent=2))
-                assert not polled.isError or (failure and operation.get('state') == 'failed'), operation
+                assert not polled.is_error or (failure and operation.get('state') == 'failed'), operation
             transcript[-1]['completed_operation']=operation
             (root/'mcp-actions.json').write_text(json.dumps(transcript,indent=2))
             if failure:

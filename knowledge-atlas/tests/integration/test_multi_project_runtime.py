@@ -143,20 +143,20 @@ async def mcp_projects(config_path, expected):
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
             initialized = await session.initialize()
-            assert initialized.serverInfo.version == __version__
+            assert initialized.server_info.version == __version__
             listed = await session.call_tool('atlas_atlas_list', {'payload': {}})
-            assert not listed.isError, listed.structuredContent
-            rows = listed.structuredContent['data']['projects']
+            assert not listed.is_error, listed.structured_content
+            rows = listed.structured_content['data']['projects']
             assert {row['atlas_id']: row['publication'] for row in rows} == expected
             for atlas_id, publication in expected.items():
                 opened = await session.call_tool('atlas_atlas_open', {'atlas_id': atlas_id, 'payload': {}})
-                assert not opened.isError, opened.structuredContent
-                assert opened.structuredContent['data']['atlas_id'] == atlas_id
-                assert opened.structuredContent['publication'] == publication
+                assert not opened.is_error, opened.structured_content
+                assert opened.structured_content['data']['atlas_id'] == atlas_id
+                assert opened.structured_content['publication'] == publication
             rejected = await session.call_tool('atlas_atlas_list', {'payload': {'project': 'obsolete'}})
-            assert rejected.isError and rejected.structuredContent['error']['code'] == 'invalid_request'
+            assert rejected.is_error and rejected.structured_content['error']['code'] == 'invalid_request'
             listed_again = await session.call_tool('atlas_atlas_list', {'payload': {}})
-            assert listed_again.structuredContent == listed.structuredContent
+            assert listed_again.structured_content == listed.structured_content
             return rows
 
 

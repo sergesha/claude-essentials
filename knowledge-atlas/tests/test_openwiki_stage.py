@@ -43,10 +43,10 @@ def test_native_initial_update_withdraw_noop(tmp_path):
                 await session.initialize()
                 async def call(name, **args):
                     result = await session.call_tool(name,args)
-                    assert not result.isError, result.content
-                    return result.structuredContent or json.loads(result.content[0].text)
+                    assert not result.is_error, result.content
+                    return result.structured_content or json.loads(result.content[0].text)
                 async def bad(name, **args):
-                    assert (await session.call_tool(name,args)).isError
+                    assert (await session.call_tool(name,args)).is_error
                 await bad('openwiki_begin',root='/tmp',mode=req['mode'])
                 await bad('atlas_read_source',path='.git/config')
                 begin = await call('openwiki_begin',root=req['root'],mode=req['mode'],force=req['force'])

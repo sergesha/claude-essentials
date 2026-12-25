@@ -1,8 +1,8 @@
 diff --git a/builtin_plugins/vectorlink.pl b/builtin_plugins/vectorlink.pl
-index b710ed6..1a384a1 100644
+index 6fa13da..e06d901 100644
 --- a/builtin_plugins/vectorlink.pl
 +++ b/builtin_plugins/vectorlink.pl
-@@ -258,8 +258,12 @@ embedded_unify_options(Resp, Options) :-
+@@ -260,8 +260,12 @@ embedded_unify_options(Resp, Options) :-
      ->  Status_Var = Resp.status
      ;   true
      ),
@@ -17,7 +17,7 @@ index b710ed6..1a384a1 100644
  
  %% embedded_header_value(+Headers, +Name, ?Value) is semidet.
  %
-@@ -942,9 +946,30 @@ io_search_forward(Endpoint, Domain, Search_Ref, Ancestors,
+@@ -980,9 +984,30 @@ io_search_forward(Endpoint, Domain, Search_Ref, Ancestors,
                    Extra_Params, Response_Body, Data_Version_Header) :-
      assert_search_backend,
      search_auth_header(AuthHeader),
@@ -51,7 +51,7 @@ index b710ed6..1a384a1 100644
  
  io_similar_forward(Endpoint, Domain, Search_Ref, Ancestors,
                     Extra_Params, Response_Body, Data_Version_Header) :-
-@@ -1272,6 +1297,7 @@ maybe_compact_response(false, Response_Body, _Descriptor, Response_Body).
+@@ -1310,6 +1335,7 @@ maybe_compact_response(false, Response_Body, _Descriptor, Response_Body).
  nudge_commit(commit(Commit_Id), Commit_Id) :- !.
  nudge_commit(branch(_), none).
  
@@ -59,7 +59,7 @@ index b710ed6..1a384a1 100644
  maybe_nudge_push(none, _Commit, _System_DB, _Auth, _Path, _Branch) :- !.
  maybe_nudge_push(Data_Version_Header, Commit, _System_DB, _Auth, Path, Branch) :- !,
      format(string(Expected_DV), "commit:~w", [Commit]),
-@@ -1298,6 +1324,7 @@ maybe_nudge_push(Data_Version_Header, Commit, _System_DB, _Auth, Path, Branch) :
+@@ -1336,6 +1362,7 @@ maybe_nudge_push(Data_Version_Header, Commit, _System_DB, _Auth, Path, Branch) :
   * commit (either at HEAD or in-flight from auto-push or a previous nudge),
   * the nudge is skipped — no further push until the current indexing completes.
   */
@@ -67,7 +67,7 @@ index b710ed6..1a384a1 100644
  maybe_nudge_push_async(System_DB, Auth, Path, Branch) :-
      (   catch(
              (   vectorlink_endpoint(Endpoint),
-@@ -1697,7 +1724,12 @@ search_handler(post, Path, Request, System_DB, Auth) :-
+@@ -1769,7 +1796,12 @@ search_handler(post, Path, Request, System_DB, Auth) :-
                  error(search_requires_branch_descriptor(Path), _)),
              get_dict(repository_descriptor, Descriptor, Repository_Descriptor),
              vectorlink:descriptor_domain(Descriptor, Domain),
@@ -81,7 +81,7 @@ index b710ed6..1a384a1 100644
              vectorlink:nudge_commit(Search_Ref, Nudge_Commit),
              vectorlink:compress_flag(Search, Compress),
              vectorlink:maybe_prefixes(Compress, Descriptor, Prefixes),
-@@ -3429,6 +3461,7 @@ test("embedded_header_value leaves the value unbound when the header is absent",
+@@ -3545,6 +3577,7 @@ test("embedded_header_value leaves the value unbound when the header is absent",
          json{'content-type':"application/json"},
          x_served_commit, Value).
  
@@ -89,7 +89,7 @@ index b710ed6..1a384a1 100644
  :- end_tests(vectorlink_embedded_dispatch).
  
  % ==========================================================================
-@@ -4310,6 +4343,20 @@ test("post_delete_db_hook is silent no-op when vectorlink endpoint is not set",
+@@ -4426,6 +4459,20 @@ test("post_delete_db_hook is silent no-op when vectorlink endpoint is not set",
  
  :- begin_tests(vectorlink_fronting_params).
  
@@ -111,19 +111,19 @@ index b710ed6..1a384a1 100644
       [true(Params == [q="from-body"])]) :-
      vectorlink:search_extra_params([q='from-query'], _{q: "from-body"}, Params).
 diff --git a/src/rust/Cargo.lock b/src/rust/Cargo.lock
-index e000cd6..7ba4a6d 100644
+index a87b92b..d91e6b1 100644
 --- a/src/rust/Cargo.lock
 +++ b/src/rust/Cargo.lock
-@@ -7037,7 +7037,6 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
+@@ -7168,7 +7168,6 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
  [[package]]
  name = "vectorlink"
  version = "2.0.0"
--source = "git+https://github.com/terminusdb-org/vectorlink?rev=854c7b519e15551455ea8535e9dd6eb14c2657bf#854c7b519e15551455ea8535e9dd6eb14c2657bf"
+-source = "git+https://github.com/terminusdb-org/vectorlink?rev=001ee54c9c78b126d9fb3ca3f51df463571c79cf#001ee54c9c78b126d9fb3ca3f51df463571c79cf"
  dependencies = [
   "arrow-array",
   "arrow-schema",
 diff --git a/src/rust/Cargo.toml b/src/rust/Cargo.toml
-index 353f46d..788a240 100644
+index a5c9f32..be1bd16 100644
 --- a/src/rust/Cargo.toml
 +++ b/src/rust/Cargo.toml
 @@ -20,5 +20,5 @@ swipl = {git="https://github.com/terminusdb-org/swipl-rs"}

@@ -28,8 +28,8 @@ async def author_native(request, *, title, selected_ids=None, expected_correctio
             await session.initialize()
             async def call(name,**args):
                 result=await session.call_tool(name,args)
-                assert not result.isError,result.content
-                return result.structuredContent or json.loads(result.content[0].text)
+                assert not result.is_error,result.content
+                return result.structured_content or json.loads(result.content[0].text)
             begin=await call('openwiki_begin',root=request['root'],mode=request['mode'],force=request['force'])
             assert begin['status']!='noop'
             run=begin['runId'];claims=[]
@@ -84,7 +84,7 @@ class NativeSourceTests(unittest.TestCase):
                                 'knowledge_base': request['knowledge_base'], 'path': '/wiki/',
                                 'title': 'Trials', 'content': initial, 'tags': ['trial'],
                             })
-                            self.assertFalse(result.isError, result)
+                            self.assertFalse(result.is_error, result)
                             self.assertNotIn('Error:', str(result))
                     return {'status': 'completed'}
 
@@ -100,13 +100,13 @@ class NativeSourceTests(unittest.TestCase):
                             result = await session.call_tool('edit', {
                                 'knowledge_base':request['knowledge_base'],'path':'/wiki/trials.md',
                                 'old_string':initial,'new_string':corrected})
-                            self.assertFalse(result.isError, result)
+                            self.assertFalse(result.is_error, result)
                             self.assertNotIn('Error:', str(result))
                             metadata = await session.call_tool('edit', {
                                 'knowledge_base':request['knowledge_base'],'path':'/wiki/trials.md',
                                 'old_string':'description: Wet cleaning in first trial.[^1]',
                                 'new_string':'description: Dry cleaning in second trial.[^2]'})
-                            self.assertFalse(metadata.isError, metadata)
+                            self.assertFalse(metadata.is_error, metadata)
                             self.assertNotIn('Error:', str(metadata))
                     return {'status':'completed'}
                 second = await WikiStage(root/'update').run_agent([], agent, previous=first,

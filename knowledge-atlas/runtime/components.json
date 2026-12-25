@@ -12,14 +12,14 @@
   },
   "vectorlink": {
     "repository": "https://github.com/terminusdb-org/vectorlink",
-    "revision": "854c7b519e15551455ea8535e9dd6eb14c2657bf",
+    "revision": "7cbb3ea5f5e7ba022ed79a053f20c9a5ac8deef7",
     "required_minimum": "2.0.0",
     "observed_source_version": "2.0.0",
-    "qualification_patches": "patches/vectorlink.patch: native prefilter and explicit role/cache; VectorLink 2.0.0 qualified"
+    "qualification_patches": "patches/vectorlink.patch: exact FLAT search and explicit role/cache; upstream prefilter"
   },
   "terminusdb": {
-    "revision": "4c5d6c15eef59729673d456a60c09be13a40da8d",
-    "version": "12.1.0-rc2",
+    "revision": "389658a737ba5f87bc3de51915ff322885f32ea1",
+    "version": "12.1.0-rc6",
     "qualification_patches": "patches/terminusdb.patch: exact commit transport, binding preservation and local VectorLink dependency",
     "repository": "https://github.com/terminusdb/terminusdb.git"
   },
@@ -27,8 +27,8 @@
     "model": "onnx-community/embeddinggemma-300m-ONNX",
     "revision": "5090578d9565bb06545b4552f76e6bc2c93e4a66",
     "quantization": "q4",
-    "profile": "58f7a75c062da9eaefa08ae62c0af6424a17cad11adbe7230fff652f53a9ceeb",
-    "runtime_integration": "Pinned model/tokenizer/runtime and 256D parity verified; four retained publications rebuilt without document inference; new-query inference measured separately"
+    "profile": "9d35db5d450b2a46bf0ff9f29649c99d8f0b646a53ba61986b5a6af706f667a4",
+    "runtime_integration": "Pinned model/tokenizer/runtime with 256D normalized output"
   },
   "lance": {
     "version": "7.0.0",
@@ -37,9 +37,9 @@
   },
   "openwiki": {
     "repository": "https://github.com/langchain-ai/openwiki.git",
-    "revision": "543c60f74e4b74a38447eac42f0c0fbd126f1182",
-    "version": "0.9.0",
-    "lock_sha256": "9484e6655f1c90d6b9eb9f81b10841874a9ce7fd986fa2070202244988e3a91d",
+    "revision": "a4c3d673659239fa8a77f7022b3bd153d7e712b5",
+    "version": "0.11.0",
+    "lock_sha256": "8f70781f700ae7da0d09c71ed50c8cad1cc5588f8fd80070730eedd6c0ef1061",
     "node_version": "26.14.0",
     "pnpm_version": "11.25.0",
     "pnpm_sha256": "33dd0748f27e7916c4f1c8b6943461983e3453b06bbda6312a6280130b4881e5",

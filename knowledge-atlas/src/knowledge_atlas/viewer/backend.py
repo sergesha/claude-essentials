@@ -1,6 +1,5 @@
 """Persistent stdio transport for the viewer and exact-container attachment."""
 import asyncio
-from datetime import timedelta
 import os
 import re
 import sys
@@ -22,8 +21,8 @@ def container_python(container_id):
 
 
 def _tool_result(result):
-    value = result.structuredContent
-    if not isinstance(value, dict) or (result.isError and 'error' not in value):
+    value = result.structured_content
+    if not isinstance(value, dict) or (result.is_error and 'error' not in value):
         raise AtlasError('backend_unavailable', 'invalid MCP response from the Atlas service', 503)
     return value
 
@@ -84,12 +83,12 @@ class MCPBackend:
         args += ['--channel', self.channel]
         params = StdioServerParameters(command=command, args=args, env=dict(os.environ))
         async with stdio_client(params, errlog=sys.__stderr__) as (reader, writer):
-            async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=900)) as session:
+            async with ClientSession(reader, writer, read_timeout_seconds=900) as session:
                 try:
                     async with asyncio.timeout(45):
                         initialized = await session.initialize()
                         if self.container_id:
-                            info = initialized.serverInfo
+                            info = initialized.server_info
                             if info.name != 'knowledge-atlas':
                                 raise AtlasError('backend_unavailable', 'expected a Knowledge Atlas MCP backend', 503)
                             if info.version != __version__:

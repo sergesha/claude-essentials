@@ -218,8 +218,8 @@ def test_actual_native_retraction_stale_markdown_rejected_and_current_independen
                 await session.initialize()
                 async def call(name,**args):
                     result=await session.call_tool(name,args)
-                    assert not result.isError,result.content
-                    return result.structuredContent or json.loads(result.content[0].text)
+                    assert not result.is_error,result.content
+                    return result.structured_content or json.loads(result.content[0].text)
                 begin=await call('openwiki_begin',root=request['root'],mode=request['mode'],force=request['force'])
                 run=begin['runId'];claims=[]
                 for source in request['sources']:

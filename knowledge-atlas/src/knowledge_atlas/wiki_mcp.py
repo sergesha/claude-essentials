@@ -16,13 +16,13 @@ async def restrict_tools(server):
 
 async def serve(workspace):
     from local_server import _init_workspace, _LOCAL_USER_ID
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.mcpserver import MCPServer
     from tools import register
     from vaultfs import SqliteVaultFS
 
     await _init_workspace(str(workspace.resolve()))
     try:
-        server = FastMCP('LLM Wiki', instructions='Call guide first to work with the current Wiki.')
+        server = MCPServer('LLM Wiki', instructions='Call guide first to work with the current Wiki.')
         register(server, lambda ctx: _LOCAL_USER_ID, SqliteVaultFS)
         await restrict_tools(server)
         await server.run_stdio_async()

@@ -146,20 +146,18 @@ async def serve(client):
     import asyncio
     from mcp.server.lowlevel import Server
     from mcp.server.stdio import stdio_server
-    from mcp.types import Tool, TextContent, CallToolResult
+    from mcp.types import Tool, TextContent, CallToolResult, ListToolsResult
 
-    server = Server('knowledge-atlas', version=__version__)
+    async def list_tools(ctx, params):
+        return ListToolsResult(tools=[Tool(**item) for item in tools_for(attach_existing=client.attach_existing)])
 
-    @server.list_tools()
-    async def list_tools():
-        return [Tool(**item) for item in tools_for(attach_existing=client.attach_existing)]
-
-    @server.call_tool(validate_input=False)
-    async def invoke(name, arguments):
+    async def invoke(ctx, params):
+        name, arguments = params.name, params.arguments or {}
         result = await asyncio.to_thread(call_tool, client, name, arguments, attach_existing=client.attach_existing)
         return CallToolResult(content=[TextContent(type='text', text=json.dumps(result))],
                               structuredContent=result, isError=result.get('error') is not None)
 
+    server = Server('knowledge-atlas', version=__version__, on_list_tools=list_tools, on_call_tool=invoke)
     try:
         async with stdio_server() as (reader, writer):
             await server.run(reader, writer, server.create_initialization_options())

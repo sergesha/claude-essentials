@@ -1,13 +1,13 @@
 {
   "terminusdb": {
-    "revision": "4c5d6c15eef59729673d456a60c09be13a40da8d",
+    "revision": "389658a737ba5f87bc3de51915ff322885f32ea1",
     "patch": "terminusdb.patch",
-    "sha256": "df6e28a586c67333d05226beb9d7be0874ca3d939ddd9ef6dd64e20dc6d77e08"
+    "sha256": "59c0512a9ca90cdf654d9e5e323a8e8b107ee483964d4f457a1a748dafed8b19"
   },
   "vectorlink": {
-    "revision": "854c7b519e15551455ea8535e9dd6eb14c2657bf",
+    "revision": "7cbb3ea5f5e7ba022ed79a053f20c9a5ac8deef7",
     "patch": "vectorlink.patch",
-    "sha256": "93a4b1bbd68f447cdd4d35c9936d23c1da4d4a63771ec6a4bd7ca2232479834c"
+    "sha256": "742e8cabf0081f86a8da7c74feefc2292e100005018d122fc303c57f0f08b26c"
   },
   "lance": {
     "version": "7.0.0",
@@ -27,10 +27,5 @@
     "sha256": "68e7aa13cd1ee91fd2109a0d663c317bd399bf1f63391890a2f5860dd80546f8",
     "before_sha256": "48553cb33a4660f112a83e73097c4591ea5059864ac4235af3dc24e425cdab0f",
     "after_sha256": "4964d0c2f14238baa85c98626e73168a8a9f2b2bf527e931cc42b25015f1ea38"
-  },
-  "openwiki": {
-    "revision": "543c60f74e4b74a38447eac42f0c0fbd126f1182",
-    "patch": "openwiki-main-ws.patch",
-    "sha256": "9047cba37c4a1d1da608cf16b3ceb491393b95e81217667a600a7ef2b7a76955"
   }
 }

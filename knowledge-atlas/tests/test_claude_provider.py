@@ -87,10 +87,10 @@ def test_claude_wiki_retains_native_mcp_and_completion(tmp_path, monkeypatch):
 
 def test_wiki_mcp_advertises_only_registered_authoring_handlers():
     import asyncio
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.mcpserver import MCPServer
     from knowledge_atlas.wiki_mcp import WIKI_TOOLS, restrict_tools
 
-    server = FastMCP('fixture')
+    server = MCPServer('fixture')
     for name in (*WIKI_TOOLS, 'administrative_fixture'):
         server.add_tool(lambda: 'fixture result', name=name)
 

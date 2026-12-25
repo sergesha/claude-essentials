@@ -109,7 +109,7 @@ def prepared_identity_fixture(tmp_path, monkeypatch):
     assets = tmp_path / 'assets'
     root.mkdir(); assets.mkdir()
     digest = lambda data: hashlib.sha256(data).hexdigest()
-    model = {'artifacts': {'tokenizer.json': digest(b'model fixture')}, 'runtime': {'onnxruntime': '1.30.0', 'tokenizers': '0.22.2', 'numpy': '2.5.3'}}
+    model = {'artifacts': {'tokenizer.json': digest(b'model fixture')}, 'runtime': {'onnxruntime': '1.32.0', 'tokenizers': '0.23.3', 'numpy': '2.5.5'}}
     (assets / 'gemma-runtime-artifacts.json').write_text(json.dumps(model))
     profile = {'profile_id': 'fixture-profile'}
     for path in (assets / 'embedding-profile.json', root / 'embedding-profile.json'):
@@ -164,7 +164,7 @@ def test_missing_python_environment_cannot_validate(prepared_identity_fixture):
 
 
 def install_python_transport_fixture(root, versions=None):
-    versions = versions or {'onnxruntime': '1.30.0', 'tokenizers': '0.22.2', 'numpy': '2.5.3'}
+    versions = versions or {'onnxruntime': '1.32.0', 'tokenizers': '0.23.3', 'numpy': '2.5.5'}
     executable = root / 'python/bin/python'
     executable.parent.mkdir(parents=True)
     executable.write_text("#!/bin/sh\nprintf '%s\\n' '" + json.dumps(versions) + "'\n")
@@ -176,7 +176,7 @@ def install_python_transport_fixture(root, versions=None):
 
 def test_wrong_installed_python_dependency_is_explicit(prepared_identity_fixture):
     root, _ = prepared_identity_fixture
-    install_python_transport_fixture(root, {'onnxruntime': 'different', 'tokenizers': '0.22.2', 'numpy': '2.5.3'})
+    install_python_transport_fixture(root, {'onnxruntime': 'different', 'tokenizers': '0.23.3', 'numpy': '2.5.5'})
     with pytest.raises(RuntimeMismatch) as error:
         validate_runtime(RuntimeConfig(root))
     assert error.value.component == 'onnxruntime'
