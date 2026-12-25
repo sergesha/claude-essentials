@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.9.0...knowledge-atlas-v0.9.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **knowledge-atlas:** disable ONNX telemetry and batch local Gemma inference ([#214](https://github.com/sergesha/claude-essentials/issues/214)) ([79cdb13](https://github.com/sergesha/claude-essentials/commit/79cdb13b28d5237c85b984e7fced62ec9c3d5248))
+
 ## [0.9.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.8.1...knowledge-atlas-v0.9.0) (2026-12-25)
 
 
