@@ -1,4 +1,4 @@
-"""ALL yamlgraph (0.6.0 + reviewed source patch) knowledge is isolated here.
+"""ALL yamlgraph (0.6.8 + reviewed source patch) knowledge is isolated here.
 
 Nothing outside this module imports yamlgraph or langgraph directly. The
 dialect below is what the installed packages actually do (read off their
@@ -153,19 +153,16 @@ from collections.abc import Iterable, Mapping
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
 from pathlib import Path
-from typing import Any, Self, TypedDict
+from typing import Any, Self
 
 import yaml
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.config import get_config
-from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from yamlgraph.compile.graph_loader import compile_graph, load_graph_config
-from yamlgraph.compile.node_otel import _maybe_wrap_otel
 from yamlgraph.mermaid_export import render_mermaid
 from yamlgraph.node_factory.subgraph_nodes import _build_child_config
-from yamlgraph.node_timeout import _maybe_wrap_timeout
 
 from lockstep.recipe.authority import (
     AuthorizedMaterialization,
@@ -644,9 +641,14 @@ def open_native_app_readonly(
         if tables != {"checkpoints", "writes"}:
             raise RuntimeError("native checkpoint schema is missing")
         checkpointer = SqliteSaver(connection)
-        # The schema was verified above.  SqliteSaver otherwise calls setup()
-        # from its first read and attempts DDL/PRAGMA writes on this read-only
-        # connection.
+        # SqliteSaver 3.2.0 adds writes.task_path during setup(). Do not run
+        # its write-side migration from a hook/doctor read-only snapshot.
+        # Match the saver's own legacy-read fallback for databases created
+        # by 3.1.x. The writable opener still runs the upstream migration.
+        checkpointer._has_task_path = any(
+            row[1] == "task_path"
+            for row in connection.execute("PRAGMA table_info(writes)")
+        )
         checkpointer.is_setup = True
         return NativeApp(
             graph.compile(checkpointer=checkpointer),
@@ -657,59 +659,40 @@ def open_native_app_readonly(
         raise
 
 
-class _InjectedConfigProbeState(TypedDict, total=False):
-    observed_sentinel: str
+def _observe_probe_context(_state: dict[str, Any]) -> dict[str, Any]:
+    """A normal state-only YAML Python tool used by the capability gate."""
+    return {"observed_sentinel": get_config()["configurable"]["lockstep_probe_sentinel"]}
 
 
-def _run_wrapped_injected_config_probe(sentinel: str) -> dict[str, Any]:
-    """Prove a wrapped graph node receives LangGraph's injected config.
+def _run_timed_context_probe(sentinel: str) -> dict[str, Any]:
+    """Compile the supported YAML Python-node path, including its timeout.
 
-    This deliberately small graph exists only for the native dependency gate.
-    The callable observes a value available solely through RunnableConfig, so a
-    successful state update cannot be produced by reconstructing checkpoint
-    coordinates or by calling the wrappers directly.
+    YAMLGraph 0.6.8 preserves runnable context natively. Its compiler passes
+    state-only callables to the timeout wrapper for Lockstep's Python/tool
+    nodes, so an artificial config-argument callable is not part of this gate.
     """
-
-    def capture_injected_config(
-        _state: _InjectedConfigProbeState,
-        config: Mapping[str, Any],
-    ) -> _InjectedConfigProbeState:
-        configurable = config.get("configurable") or {}
-        # YAML Python tools receive state only and read their config from the
-        # runnable context. The timeout worker must preserve that context too.
-        assert get_config()["configurable"]["lockstep_probe_sentinel"] == (
-            configurable["lockstep_probe_sentinel"]
-        )
-        return {"observed_sentinel": str(configurable["lockstep_probe_sentinel"])}
-
-    node_name = "injected_config_probe"
-    wrapped = _maybe_wrap_otel(
-        _maybe_wrap_timeout(
-            capture_injected_config,
-            {"timeout": 1},
-            node_name,
-        ),
-        node_name,
-        "python",
-    )
-    builder = StateGraph(_InjectedConfigProbeState)
-    builder.add_node(node_name, wrapped)
-    builder.add_edge(START, node_name)
-    builder.add_edge(node_name, END)
-    result = _neutral(
-        builder.compile().invoke(
+    with tempfile.TemporaryDirectory(prefix="lockstep-timeout-probe-") as raw:
+        source = Path(raw) / "timeout.yaml"
+        source.write_text("""\
+version: "1.0"
+name: timeout-context-probe
+state: {observed_sentinel: str}
+tools:
+  observe:
+    type: python
+    module: lockstep.recipe.yamlgraph_adapter
+    function: _observe_probe_context
+nodes:
+  observe: {type: python, tool: observe, timeout: 2, on_error: fail}
+edges:
+  - {from: START, to: observe}
+  - {from: observe, to: END}
+""")
+        result = compile_graph(load_graph_config(source)).compile().invoke(
             {},
-            config={
-                "configurable": {
-                    "thread_id": f"lockstep-config-probe-{sentinel}",
-                    "lockstep_probe_sentinel": sentinel,
-                }
-            },
+            config={"configurable": {"lockstep_probe_sentinel": sentinel}},
         )
-    )
-    if not isinstance(result, dict):
-        raise TypeError("native injected-config probe did not return a mapping")
-    return result
+    return {"observed_sentinel": result["observed_sentinel"]}
 
 
 _PROBE_CHILD = '''
@@ -786,7 +769,7 @@ edges:
 def probe_native_capabilities() -> None:
     """Raise unless the installed yamlgraph satisfies Lockstep's native gate."""
 
-    wrapper_result = _run_wrapped_injected_config_probe("probe-configurable")
+    wrapper_result = _run_timed_context_probe("probe-configurable")
     assert wrapper_result == {"observed_sentinel": "probe-configurable"}
 
     child_config = _build_child_config(

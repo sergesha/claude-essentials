@@ -2,10 +2,11 @@
 name = "lockstep"
 version = "0.3.2"
 description = "Flow-enforcement engine for coding agents: declarative yamlgraph recipes, durable runs, deterministic evidence gates"
-requires-python = ">=3.11"
+requires-python = ">=3.14,<3.15"
 dependencies = [
-  "yamlgraph==0.6.0",
-  "langgraph==1.2.10",
+  "yamlgraph==0.6.8",
+  "langgraph==1.3.6",
+  "langgraph-checkpoint-sqlite==3.2.0",
   "mcp>=2.0,<3",
   "jsonschema>=4.21",
   "pyyaml>=6.0",
@@ -75,7 +76,7 @@ files = [
   "tests/typing/effect_phase_contract.py",
 ]
 mypy_path = "src"
-python_version = "3.11"
+python_version = "3.14"
 show_error_codes = true
 strict_equality = true
 warn_unused_ignores = true

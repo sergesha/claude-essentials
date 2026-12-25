@@ -24,12 +24,12 @@ def _sha256(path: Path) -> str:
 
 def _canonical_paths() -> tuple[Path, Path]:
     root = Path(dp.__file__).parent / "_dependency_patches" / "yamlgraph"
-    return root / "manifest.json", root / "0.6.0-timeout-config.patch"
+    return root / "manifest.json", root / "0.6.8-native-join.patch"
 
 
 def _copy_official_distribution(tmp_path: Path) -> tuple[Path, importlib.metadata.Distribution]:
     source = importlib.metadata.distribution("yamlgraph")
-    assert source.version == "0.6.0"
+    assert source.version == "0.6.8"
     site = tmp_path / "site packages"
     site.mkdir()
     package = Path(source.locate_file("yamlgraph"))
@@ -58,16 +58,6 @@ def _copy_official_distribution(tmp_path: Path) -> tuple[Path, importlib.metadat
             capture_output=True,
             text=True,
         )
-    asset_root = _canonical_paths()[0].parent
-    join_manifest = json.loads((asset_root / "native-join-manifest.json").read_text())
-    if all(
-        _sha256(Path(copied.locate_file(item["path"]))) == item["after_sha256"]
-        for item in join_manifest["files"]
-    ):
-        subprocess.run(
-            ["git", "apply", "--reverse", "--no-index", str(asset_root / "0.6.0-native-join.patch")],
-            cwd=site, check=True, capture_output=True, text=True,
-        )
     return site, copied
 
 
@@ -85,7 +75,7 @@ def _states(dist: importlib.metadata.Distribution, manifest: dict | None = None)
 
 def _distribution_in_state(tmp_path: Path, state: str) -> Path:
     site, dist = _copy_official_distribution(tmp_path)
-    files = (_join_manifest() if state == "mixed" else _manifest())["files"]
+    files = _manifest()["files"]
     originals = {
         item["path"]: Path(dist.locate_file(item["path"])).read_bytes()
         for item in files
@@ -100,12 +90,12 @@ def _distribution_in_state(tmp_path: Path, state: str) -> Path:
     elif state == "wrong version":
         metadata = next(site.glob("*.dist-info/METADATA"))
         metadata.write_text(
-            metadata.read_text().replace("Version: 0.6.0", "Version: 0.5.21")
+            metadata.read_text().replace("Version: 0.6.8", "Version: 0.5.21")
         )
     return site
 
 
-def test_manifest_is_closed_and_limits_the_remaining_timeout_patch():
+def test_manifest_is_closed_and_limits_the_remaining_join_patch():
     """Adding an unaudited manifest field or changing an approved digest breaks review."""
     manifest = _manifest()
     assert set(manifest) == {
@@ -122,27 +112,22 @@ def test_manifest_is_closed_and_limits_the_remaining_timeout_patch():
     }
     assert manifest["schema"] == 1
     assert manifest["distribution"] == "yamlgraph"
-    assert manifest["version"] == "0.6.0"
+    assert manifest["version"] == "0.6.8"
     assert manifest["upstream_repository"] == "https://github.com/sheikkinen/yamlgraph"
     for key in (
         "upstream_patch_comment",
         "upstream_patch_sha256",
     ):
         assert manifest[key] is None
-    assert manifest["upstream_issue"] == "https://github.com/sheikkinen/yamlgraph/issues/708"
-    assert manifest["upstream_issue_body_sha256"] == (
-        "ea2c639312e272d50c5bd7e5e9f67236fa5f9dbf7ade19d522dc86d958dbf805"
-    )
+    assert manifest["upstream_issue"] is None
+    assert manifest["upstream_issue_body_sha256"] is None
     assert manifest["patch_sha256"] == _sha256(_canonical_paths()[1])
-    assert [item["path"] for item in manifest["files"]] == ["yamlgraph/node_timeout.py"]
-
-
-def _join_manifest() -> dict:
-    return json.loads(dp._JOIN_MANIFEST_PATH.read_text())
-
-
-def _join_arguments() -> dict:
-    return {"manifest_path": dp._JOIN_MANIFEST_PATH, "patch_path": dp._JOIN_PATCH_PATH}
+    assert [item["path"] for item in manifest["files"]] == [
+        "yamlgraph/compile/edge_compiler.py",
+        "yamlgraph/loop_detector.py",
+        "yamlgraph/mermaid_export.py",
+        "yamlgraph/models/graph_schema.py",
+    ]
 
 
 def test_exact_original_application_and_idempotent_rerun(tmp_path, monkeypatch):
@@ -163,15 +148,15 @@ def test_exact_original_application_and_idempotent_rerun(tmp_path, monkeypatch):
 
 
 def test_default_installer_applies_and_verifies_native_join_patch(tmp_path):
-    """Startup must reject a timeout-only installation missing the native barrier."""
+    """Startup must reject an original installation missing the native barrier."""
     site, dist = _copy_official_distribution(tmp_path)
-    manifest = json.loads((_canonical_paths()[0].parent / "native-join-manifest.json").read_text())
-    timeout_manifest = tmp_path / "timeout-manifest.json"
-    shutil.copyfile(_canonical_paths()[0], timeout_manifest)
-    dp.apply_dependency_patch(distribution=dist, manifest_path=timeout_manifest)
+    manifest = _manifest()
     with pytest.raises(dp.DependencyPatchError, match="original"):
         dp.verify_dependency_patch(distribution=dist)
+    timeout_source = Path(dist.locate_file("yamlgraph/node_timeout.py"))
+    original_timeout = timeout_source.read_bytes()
     dp.apply_dependency_patch(distribution=dist)
+    assert timeout_source.read_bytes() == original_timeout
     assert all(
         _sha256(Path(dist.locate_file(item["path"]))) == item["after_sha256"]
         for item in manifest["files"]
@@ -205,7 +190,7 @@ def test_patch_digest_mismatch_fails_before_modification(tmp_path):
 def test_unknown_mixed_and_partial_states_fail_closed(tmp_path, state):
     """Anything other than all-before or all-after is not a safe patch state."""
     _, dist = _copy_official_distribution(tmp_path)
-    files = _join_manifest()["files"]
+    files = _manifest()["files"]
     if state in {"mixed", "partial"}:
         originals = {
             item["path"]: Path(dist.locate_file(item["path"])).read_bytes()
@@ -227,7 +212,7 @@ def test_wrong_version_refuses_even_when_files_match(tmp_path):
     """Matching source hashes do not authorize patching a different release."""
     site, _ = _copy_official_distribution(tmp_path)
     metadata = next(site.glob("*.dist-info/METADATA"))
-    metadata.write_text(metadata.read_text().replace("Version: 0.6.0", "Version: 0.5.21"))
+    metadata.write_text(metadata.read_text().replace("Version: 0.6.8", "Version: 0.5.21"))
     dist = next(importlib.metadata.distributions(path=[str(site)]))
 
     with pytest.raises(dp.DependencyPatchError, match="wrong version"):
@@ -242,7 +227,7 @@ def test_newer_versions_are_classified_by_native_probe(tmp_path, probe_result, m
     """A new upstream release must never inherit or silently discard this patch."""
     site, _ = _copy_official_distribution(tmp_path)
     metadata = next(site.glob("*.dist-info/METADATA"))
-    metadata.write_text(metadata.read_text().replace("Version: 0.6.0", "Version: 0.6.1"))
+    metadata.write_text(metadata.read_text().replace("Version: 0.6.8", "Version: 0.6.9"))
     dist = next(importlib.metadata.distributions(path=[str(site)]))
 
     with pytest.raises(dp.DependencyPatchError, match=message):
@@ -255,7 +240,7 @@ def test_newer_versions_are_classified_by_native_probe(tmp_path, probe_result, m
 def test_replace_failure_restores_verified_originals_and_cleans_staging(tmp_path, monkeypatch):
     """A crash during replacement must not leave the installed package mixed."""
     _, dist = _copy_official_distribution(tmp_path)
-    before = _states(dist, _join_manifest())
+    before = _states(dist, _manifest())
     real_replace = os.replace
     replaced = 0
 
@@ -269,14 +254,14 @@ def test_replace_failure_restores_verified_originals_and_cleans_staging(tmp_path
 
     monkeypatch.setattr(dp.os, "replace", fail_second_replacement)
     with pytest.raises(dp.DependencyPatchError, match="simulated replace failure"):
-        dp.apply_dependency_patch(distribution=dist, **_join_arguments())
-    assert _states(dist, _join_manifest()) == before
+        dp.apply_dependency_patch(distribution=dist)
+    assert _states(dist, _manifest()) == before
 
 
 def test_post_replace_digest_failure_restores_verified_originals(tmp_path, monkeypatch):
     """A corrupted atomic output must roll back even after every replace returned."""
     _, dist = _copy_official_distribution(tmp_path)
-    before = _states(dist, _join_manifest())
+    before = _states(dist, _manifest())
     real_atomic_write = dp._atomic_write_from
     writes = 0
 
@@ -289,8 +274,8 @@ def test_post_replace_digest_failure_restores_verified_originals(tmp_path, monke
 
     monkeypatch.setattr(dp, "_atomic_write_from", corrupt_second_output)
     with pytest.raises(dp.DependencyPatchError, match="patched output changed during replace"):
-        dp.apply_dependency_patch(distribution=dist, **_join_arguments())
-    assert _states(dist, _join_manifest()) == before
+        dp.apply_dependency_patch(distribution=dist)
+    assert _states(dist, _manifest()) == before
 
 
 def test_final_state_read_failure_restores_verified_originals(tmp_path, monkeypatch):
@@ -418,13 +403,14 @@ def test_native_probe_rejects_official_original_and_accepts_patched_copy(tmp_pat
     probe = ENGINE / "scripts" / "probe_yamlgraph_native.py"
     env = {**os.environ, "PYTHONPATH": str(site)}
     original = subprocess.run(
-        [sys.executable, str(probe), "--quiet"], env=env, capture_output=True, text=True
+        [sys.executable, str(probe)], env=env, capture_output=True, text=True
     )
     dp.apply_dependency_patch(distribution=dist)
     patched = subprocess.run(
         [sys.executable, str(probe), "--quiet"], env=env, capture_output=True, text=True
     )
     assert original.returncode != 0
+    assert "unhashable" in original.stdout and "list" in original.stdout
     assert patched.returncode == 0, patched.stderr
 
 
@@ -492,10 +478,10 @@ def test_black_box_uv_run_fails_closed_after_original_or_mixed_sync_state(tmp_pa
     package = next((project / ".venv" / "lib").glob("python*/site-packages/yamlgraph"))
     originals = {
         item["path"]: (package.parent / item["path"]).read_bytes()
-        for item in _join_manifest()["files"]
+        for item in _manifest()["files"]
     }
     assert uv_run("--no-sync", "lockstep-dependency-install").returncode == 0
-    for item in _join_manifest()["files"][::2]:
+    for item in _manifest()["files"][::2]:
         (package.parent / item["path"]).write_bytes(originals[item["path"]])
 
     mixed = uv_run("lockstep", "--help")
@@ -545,7 +531,7 @@ def test_built_wheel_requires_explicit_packaged_installer(tmp_path):
 
 
 @pytest.mark.parametrize("otel_enabled", [False, True])
-def test_yaml_timeout_context_repro_fails_on_release_and_passes_with_patch(
+def test_yaml_timeout_context_upstream_fix_survives_remaining_patch(
     tmp_path, otel_enabled
 ):
     """Exercise the published YAML path, not synthetic wrapper composition."""
@@ -560,9 +546,8 @@ def test_yaml_timeout_context_repro_fails_on_release_and_passes_with_patch(
     original = subprocess.run(
         [sys.executable, str(script)], env=env, capture_output=True, text=True
     )
-    assert original.returncode == 1, original.stderr
-    assert original.stdout.count(": PASS") == 2
-    assert original.stdout.count("Called get_config outside of a runnable context") == 2
+    assert original.returncode == 0, original.stdout + original.stderr
+    assert original.stdout.count(": PASS") == 4
     dp.apply_dependency_patch(distribution=dist)
     patched = subprocess.run(
         [sys.executable, str(script)], env=env, capture_output=True, text=True

@@ -203,9 +203,9 @@ def test_named_and_check_all_hold_lock_through_enumeration_and_complete_observat
     def check(root, name):
         result = original_check(root, name); _require_kernel_lock(state, project); observed.append(("complete", name)); return result
     def paths(root, name): _require_kernel_lock(state, project); observed.append(("lookup", name)); return original_paths(root, name)
-    def glob(path, pattern):
+    def glob(path, pattern, *args, **kwargs):
         if path == project / ".lockstep/recipes": _require_kernel_lock(state, project); observed.append(("enumerate", pattern))
-        return original_glob(path, pattern)
+        return original_glob(path, pattern, *args, **kwargs)
     monkeypatch.setattr(authoring, "check_recipe", check); monkeypatch.setattr(authoring, "project_paths", paths); monkeypatch.setattr(Path, "glob", glob)
     monkeypatch.setenv("LOCKSTEP_STATE_DIR", str(state))
     if adapter == "cli":
@@ -221,9 +221,14 @@ def test_legacy_check_all_refuses_before_enumeration(tmp_path, monkeypatch, caps
     project, state = _ready(tmp_path); namespace, _identity = _locate_test_namespace(state, project)
     _retain(namespace, live_v4_bytes(project)); enumerated = []
     original = Path.glob
-    monkeypatch.setattr(Path, "glob", lambda path, pattern: enumerated.append((path, pattern)) or original(path, pattern))
     monkeypatch.setenv("LOCKSTEP_STATE_DIR", str(state)); monkeypatch.chdir(project); before = tree_image(tmp_path)
-    assert cli.main(["recipe", "check", "--all"]) == 2
+    # Observe only the CLI operation, not the test's own filesystem snapshots.
+    def glob(path, pattern, *args, **kwargs):
+        enumerated.append((path, pattern))
+        return original(path, pattern, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "glob", glob)
+        assert cli.main(["recipe", "check", "--all"]) == 2
     assert "pre-simplification" in capsys.readouterr().err and enumerated == [] and tree_image(tmp_path) == before
 
 

@@ -414,14 +414,14 @@ def test_otel_timeout_wrappers_keep_direct_child_native_across_restart(
 
 
 @pytest.mark.parametrize("otel_enabled", [False, True])
-def test_wrapped_node_receives_langgraph_injected_config(monkeypatch, otel_enabled):
-    """Calling a wrapper directly can only prove a caller-synthesized config."""
+def test_timed_yaml_python_node_preserves_runnable_context(monkeypatch, otel_enabled):
+    """The real Python-node compiler path must preserve per-run context."""
     if otel_enabled:
         monkeypatch.setenv("YAMLGRAPH_OTEL_EXPORT", "otlp")
     else:
         monkeypatch.delenv("YAMLGRAPH_OTEL_EXPORT", raising=False)
     sentinel = f"actual-injected-{uuid4()}"
 
-    observed = yg._run_wrapped_injected_config_probe(sentinel)
+    observed = yg._run_timed_context_probe(sentinel)
 
     assert observed == {"observed_sentinel": sentinel}

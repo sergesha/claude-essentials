@@ -97,7 +97,7 @@ def _assert_installed_runtime(
             "-I",
             "-c",
             (
-                "import importlib.resources,json,os;"
+                "import importlib.resources,json,os,sys;"
                 "from pathlib import Path;"
                 "import lockstep;"
                 "from lockstep.runtime.engine import Engine;"
@@ -115,7 +115,7 @@ def _assert_installed_runtime(
                 "observer.close();"
                 "print(json.dumps({'package':str(Path(lockstep.__file__).resolve()),"
                 "'templates':str(Path(str(importlib.resources.files('lockstep.templates'))).resolve()),"
-                "'status':status['status']}))"
+                "'status':status['status'],'python':list(sys.version_info[:2])}))"
             ),
         ],
         cwd=project,
@@ -128,6 +128,7 @@ def _assert_installed_runtime(
     assert probe.returncode == 0, probe.stdout + probe.stderr
     observed = json.loads(probe.stdout.splitlines()[-1])
     assert observed["status"] == "completed"
+    assert observed["python"] == [3, 14]
     assert Path(observed["package"]).is_relative_to(expected_root)
     assert Path(observed["templates"]).is_relative_to(expected_root)
 
