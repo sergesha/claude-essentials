@@ -40,7 +40,7 @@ class PublicationTests(unittest.TestCase):
         # External builder substitute: this test proves Git publication, not native indexing.
         return {'content_commit': content, 'graph_commit': 'synthetic-graph',
                 'search_checkpoint': 'synthetic-graph', 'ready': True, 'test_only': True,
-                'profile_id': '58f7a75c062da9eaefa08ae62c0af6424a17cad11adbe7230fff652f53a9ceeb'}
+                'profile_id': '9d35db5d450b2a46bf0ff9f29649c99d8f0b646a53ba61986b5a6af706f667a4'}
 
     def test_review_is_git_history_and_does_not_publish(self):
         content = self.review()

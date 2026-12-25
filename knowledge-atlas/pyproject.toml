@@ -7,14 +7,15 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
+    "jsonschema==4.26.0",
     "lxml==6.2.1",
-    "markdown-it-py==4.0.0",
-    "mcp==1.30.0",
+    "markdown-it-py==4.4.0",
+    "mcp==2.4.1",
     "openpyxl==3.1.5",
-    "pydantic==2.13.4",
-    "pypdf==7.3.1",
+    "pydantic==2.14.4",
+    "pypdf==7.4.2",
     "python-docx==1.2.0",
-    "tokenizers==0.22.2",
+    "tokenizers==0.23.3",
 ]
 
 [dependency-groups]

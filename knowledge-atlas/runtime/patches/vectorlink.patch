@@ -1,5 +1,5 @@
 diff --git a/src/embed/mod.rs b/src/embed/mod.rs
-index 51d9053..974da7e 100644
+index b2ca5a5..c82c971 100644
 --- a/src/embed/mod.rs
 +++ b/src/embed/mod.rs
 @@ -22,7 +22,8 @@ use thiserror::Error;
@@ -12,7 +12,7 @@ index 51d9053..974da7e 100644
  pub enum EmbeddingRole {
      Document,
      Query,
-@@ -164,6 +165,8 @@ struct EmbedRequest {
+@@ -230,6 +231,8 @@ struct EmbedRequest {
      input: Vec<String>,
      #[serde(skip_serializing_if = "Option::is_none")]
      dimensions: Option<usize>,
@@ -21,7 +21,7 @@ index 51d9053..974da7e 100644
  }
  
  /// OpenAI-compatible embedding response.
-@@ -207,6 +210,19 @@ pub fn parse_embedding_response(
+@@ -273,6 +276,19 @@ pub fn parse_embedding_response(
      Ok(embeddings)
  }
  
@@ -41,15 +41,15 @@ index 51d9053..974da7e 100644
  /// Fetch embeddings from the provider (the single io entry point).
  /// Applies the task prefix per role before sending.
  ///
-@@ -227,6 +243,7 @@ pub async fn io_embed(
-     let prefixed = apply_prefix(texts, provider.model_name(), role);
+@@ -293,6 +309,7 @@ pub async fn io_embed(
+     let prefixed = apply_prefix(texts, provider.effective_prefixes().as_ref(), role);
      let dim = provider.expected_dim();
      let model = provider.model_name();
 +    let generic_role = matches!(provider, Provider::GenericHttp { .. });
  
      // Partition texts into cache hits and misses.
      let mut results: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
-@@ -234,7 +251,7 @@ pub async fn io_embed(
+@@ -300,7 +317,7 @@ pub async fn io_embed(
  
      if let Some(cache) = cache {
          for (i, prefixed_text) in prefixed.iter().enumerate() {
@@ -58,7 +58,7 @@ index 51d9053..974da7e 100644
              if let Some(emb) = cache.get(&key, dim) {
                  results[i] = Some(emb);
              } else {
-@@ -262,6 +279,7 @@ pub async fn io_embed(
+@@ -328,6 +345,7 @@ pub async fn io_embed(
          model: model.to_owned(),
          input: miss_prefixed,
          dimensions: Some(dim),
@@ -66,7 +66,7 @@ index 51d9053..974da7e 100644
      };
  
      let response = client
-@@ -300,7 +318,7 @@ pub async fn io_embed(
+@@ -366,7 +384,7 @@ pub async fn io_embed(
      for (miss_offset, &result_idx) in miss_indices.iter().enumerate() {
          let emb = &embeddings[miss_offset];
          if let Some(cache) = cache {
@@ -75,7 +75,7 @@ index 51d9053..974da7e 100644
              cache.put(&key, emb);
          }
          results[result_idx] = Some(emb.clone());
-@@ -545,6 +563,7 @@ mod tests {
+@@ -625,6 +643,7 @@ mod tests {
              model: "nomic-embed-text-v2-moe".to_owned(),
              input: vec!["hello".to_owned()],
              dimensions: Some(256),
@@ -83,7 +83,7 @@ index 51d9053..974da7e 100644
          };
          let json = serde_json::to_value(&req).unwrap();
          assert_eq!(json["dimensions"], 256);
-@@ -556,6 +575,7 @@ mod tests {
+@@ -636,6 +655,7 @@ mod tests {
              model: "nomic-embed-text-v2-moe".to_owned(),
              input: vec!["hello".to_owned()],
              dimensions: None,
@@ -92,11 +92,26 @@ index 51d9053..974da7e 100644
          let json = serde_json::to_value(&req).unwrap();
          assert!(json.get("dimensions").is_none());
 diff --git a/src/main.rs b/src/main.rs
-index 2d3e82a..30a4c69 100644
+index cc7d894..50c6993 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -332,7 +332,7 @@ async fn prime_embed_cache(args: &[String]) -> Result<(), Box<dyn std::error::Er
-                     model,
+@@ -248,13 +248,7 @@ async fn prime_embed_cache(args: &[String]) -> Result<(), Box<dyn std::error::Er
+     let config = Config::from_env();
+ 
+     let model = config.embed_provider.model_name();
+-    // Clustering embeddings live in the slot-2 space when a second provider
+-    // is configured — their cache keys must use that model's name.
+-    let clustering_model = config
+-        .provider2
+-        .as_ref()
+-        .map(|p| p.model_name())
+-        .unwrap_or(model);
++    let clustering_provider = config.provider2.as_ref().unwrap_or(&config.embed_provider);
+     let dim = config.embed_provider.expected_dim();
+     let data_dir = Path::new(&config.data_dir);
+ 
+@@ -352,7 +346,7 @@ async fn prime_embed_cache(args: &[String]) -> Result<(), Box<dyn std::error::Er
+                     config.embed_provider.effective_prefixes().as_ref(),
                      EmbeddingRole::Document,
                  );
 -                let key = EmbedCache::cache_key(model, &prefixed[0]);
@@ -104,20 +119,20 @@ index 2d3e82a..30a4c69 100644
                  cache.put(&key, &embedding);
                  total_cached += 1;
              }
-@@ -352,7 +352,7 @@ async fn prime_embed_cache(args: &[String]) -> Result<(), Box<dyn std::error::Er
-                         model,
+@@ -377,7 +371,7 @@ async fn prime_embed_cache(args: &[String]) -> Result<(), Box<dyn std::error::Er
+                         clustering_prefixes.as_ref(),
                          EmbeddingRole::Clustering,
                      );
--                    let key = EmbedCache::cache_key(model, &prefixed[0]);
-+                    let key = embed::embedding_cache_key(&config.embed_provider, &prefixed[0], EmbeddingRole::Clustering);
+-                    let key = EmbedCache::cache_key(clustering_model, &prefixed[0]);
++                    let key = embed::embedding_cache_key(clustering_provider, &prefixed[0], EmbeddingRole::Clustering);
                      cache.put(&key, &clust_emb);
                      total_cached += 1;
                  }
 diff --git a/src/store/lance/search.rs b/src/store/lance/search.rs
-index cb258a8..08f6773 100644
+index 5472b96..5d1e595 100644
 --- a/src/store/lance/search.rs
 +++ b/src/store/lance/search.rs
-@@ -337,6 +337,11 @@ impl LanceStore {
+@@ -340,6 +340,11 @@ impl LanceStore {
              .nearest("embedding", &Float32Array::from(query.query_embedding.clone()), k)
              .map_err(|e| StoreError::Internal(format!("vector search setup failed: {}", e)))?;
          scanner.distance_metric(DistanceType::Cosine);
@@ -129,75 +144,9 @@ index cb258a8..08f6773 100644
          // ANN tuning: nprobes controls how many IVF partitions are scanned;
          // refine re-ranks the top candidates with full-precision vectors.
          scanner.nprobes(self.vector_index_config.nprobes);
-@@ -354,6 +359,7 @@ impl LanceStore {
-         if !query.doc_type_filter.is_empty() || !query.doc_id_filter.is_empty() {
-             if let Some(expr) = build_filter_expr(&query.doc_type_filter, &query.doc_id_filter) {
-                 scanner.filter_expr(expr);
-+                scanner.prefilter(true);
-             }
-         }
- 
-@@ -398,6 +404,7 @@ impl LanceStore {
-         if !query.doc_type_filter.is_empty() || !query.doc_id_filter.is_empty() {
-             if let Some(expr) = build_filter_expr(&query.doc_type_filter, &query.doc_id_filter) {
-                 scanner.filter_expr(expr);
-+                scanner.prefilter(true);
-             }
-         }
- 
-diff --git a/src/store/lance/tests/mod.rs b/src/store/lance/tests/mod.rs
-index c161db5..c85c342 100644
---- a/src/store/lance/tests/mod.rs
-+++ b/src/store/lance/tests/mod.rs
-@@ -11443,3 +11443,45 @@ fn rrf_fuse_tie_breaks_on_doc_id() {
-         "equal RRF scores must sort by doc id"
-     );
- }
-+
-+#[tokio::test]
-+async fn poc9_eligible_topk_survives_excluded_neighbours() {
-+    let mut outcomes = Vec::new();
-+    for mode in [SearchMode::Vector, SearchMode::Fts, SearchMode::Hybrid] {
-+        let label = format!("{:?}", mode);
-+        let mut ids_by_corpus = Vec::new();
-+        for with_distractors in [false, true] {
-+            let (store, _tmp) = make_test_store(8);
-+            let domain = "admin/poc9_prefilter";
-+            let mut rows = Vec::new();
-+            for i in 0..if with_distractors {13} else {1} {
-+                let eligible = i == 0;
-+                let embedding = if eligible {vec![0.,1.,0.,0.,0.,0.,0.,0.]} else {vec![1.,0.,0.,0.,0.,0.,0.,0.]};
-+                rows.push(ChunkRow {
-+                    doc_id: if eligible {"allowed".into()} else {format!("excluded-{}",i)},
-+                    doc_type: "Observation".into(), chunk_index:0, chunk_count:1,
-+                    chunk_token_start:0, doc_token_len:20,
-+                    embedding:embedding.clone(), clustering_embedding:embedding,
-+                    content: if eligible {"sensor calibration context uncertainty observation conditions outcome review".into()} else {"sensor sensor sensor".into()},
-+                });
-+            }
-+            store.io_upsert_chunks(domain,"main","fixture",&rows).await.unwrap();
-+            let version=store.io_ensure_fts_index(domain,"main").await.unwrap();
-+            store.io_tag_commit(domain,"main","c0",version).await.unwrap();
-+            store.io_refresh_cached_dataset(domain,"main").await.unwrap();
-+            let q=SearchQuery {
-+                query_embedding:vec![1.,0.,0.,0.,0.,0.,0.,0.],
-+                query_text:"sensor".into(),mode:mode.clone(),start:0,count:1,
-+                doc_type_filter:vec![],doc_id_filter:vec!["allowed".into()],snippet:false,
-+            };
-+            let hits=store.io_search(domain,"main","c0",&q).await.unwrap();
-+            ids_by_corpus.push(hits.iter().map(|h|h.doc_id.clone()).collect::<Vec<_>>());
-+        }
-+        println!("POC9 {} control={:?} distractors={:?}",label,ids_by_corpus[0],ids_by_corpus[1]);
-+        outcomes.push((label,ids_by_corpus));
-+    }
-+    for (mode,ids) in outcomes {
-+        assert_eq!(ids[0],vec!["allowed".to_string()],"{} eligible-only control",mode);
-+        assert_eq!(ids[1],vec!["allowed".to_string()],"{} filter must precede top-K",mode);
-+    }
-+}
 diff --git a/tests/poc9_embedding_role.rs b/tests/poc9_embedding_role.rs
 new file mode 100644
-index 0000000..3cfed56
+index 0000000..35311fd
 --- /dev/null
 +++ b/tests/poc9_embedding_role.rs
 @@ -0,0 +1,69 @@
@@ -220,7 +169,7 @@ index 0000000..3cfed56
 +}
 +#[tokio::test]
 +async fn generic_provider_receives_role_without_mutating_raw_input(){
-+ let (url,seen,h)=fixture().await;let p=Provider::GenericHttp{base_url:url,model:"poc9-gemma-q4-profile-a".into(),dim:2};
++ let (url,seen,h)=fixture().await;let p=Provider::GenericHttp{base_url:url,model:"poc9-gemma-q4-profile-a".into(),dim:2,prefixes:None};
 + let client=reqwest::Client::new();let text=vec!["Conditions are unknown.".into()];
 + for role in [EmbeddingRole::Document,EmbeddingRole::Query] {io_embed(&p,&text,role,&client,None).await.unwrap();}
 + let calls=seen.lock().unwrap();assert_eq!(calls[0]["role"],"document");assert_eq!(calls[1]["role"],"query");
@@ -228,7 +177,7 @@ index 0000000..3cfed56
 +}
 +#[tokio::test]
 +async fn generic_cache_never_reuses_document_vector_as_query(){
-+ let (url,seen,h)=fixture().await;let p=Provider::GenericHttp{base_url:url,model:"poc9-gemma-q4-profile-a".into(),dim:2};
++ let (url,seen,h)=fixture().await;let p=Provider::GenericHttp{base_url:url,model:"poc9-gemma-q4-profile-a".into(),dim:2,prefixes:None};
 + let temp=tempfile::tempdir().unwrap();let cache=EmbedCache::open(temp.path(),Some(100));let client=reqwest::Client::new();let text=vec!["same input".into()];
 + let doc=io_embed(&p,&text,EmbeddingRole::Document,&client,Some(&cache)).await.unwrap();
 + let query=io_embed(&p,&text,EmbeddingRole::Query,&client,Some(&cache)).await.unwrap();
@@ -239,7 +188,7 @@ index 0000000..3cfed56
 +}
 +#[tokio::test]
 +async fn openai_compatible_keeps_existing_request_shape(){
-+ let (url,seen,h)=fixture().await;let p=Provider::OpenAiCompatible{base_url:url,model:"test-model".into(),dim:2};
++ let (url,seen,h)=fixture().await;let p=Provider::OpenAiCompatible{base_url:url,model:"test-model".into(),dim:2,prefixes:None};
 + io_embed(&p,&["raw".into()],EmbeddingRole::Query,&reqwest::Client::new(),None).await.unwrap();
 + assert!(seen.lock().unwrap()[0].get("role").is_none());h.abort();
 +}
@@ -264,7 +213,7 @@ index 0000000..3cfed56
 +  .env("VECTORLINK_EMBED_URL","http://127.0.0.1:9").output().unwrap();
 + assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
 + let cache=EmbedCache::open(&temp.path().join("embed_cache"),Some(100));
-+ let provider=Provider::GenericHttp{base_url:"http://127.0.0.1:9".into(),model:"poc9-gemma-q4-profile-a".into(),dim:2};
++ let provider=Provider::GenericHttp{base_url:"http://127.0.0.1:9".into(),model:"poc9-gemma-q4-profile-a".into(),dim:2,prefixes:None};
 + let client=reqwest::Client::new();let texts=vec!["same input".into()];
 + assert_eq!(io_embed(&provider,&texts,EmbeddingRole::Document,&client,Some(&cache)).await.unwrap(),vec![vec![1.0,0.0]]);
 + assert_eq!(io_embed(&provider,&texts,EmbeddingRole::Clustering,&client,Some(&cache)).await.unwrap(),vec![vec![0.0,1.0]]);

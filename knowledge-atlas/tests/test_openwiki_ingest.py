@@ -90,8 +90,8 @@ class Fixture:
                 await client.initialize()
                 async def call(name,**args):
                     result=await client.call_tool(name,args)
-                    assert not result.isError,result.content
-                    return result.structuredContent or json.loads(result.content[0].text)
+                    assert not result.is_error,result.content
+                    return result.structured_content or json.loads(result.content[0].text)
                 begin=await call('openwiki_begin',root=request['root'],mode=request['mode'],force=request['force'])
                 assert begin['status']!='noop'
                 run=begin['runId']

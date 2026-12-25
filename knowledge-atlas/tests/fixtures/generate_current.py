@@ -37,7 +37,7 @@ async def create_pages(request):
                     'knowledge_base': request['knowledge_base'], 'path': path, 'title': title,
                     'content': content, 'tags': tags, 'date': RECORDED[:10],
                 })
-                if result.isError or 'Error:' in str(result):
+                if result.is_error or 'Error:' in str(result):
                     raise RuntimeError(result)
     return {'status': 'completed', 'fixture': 'deterministic native stdio MCP create calls'}
 

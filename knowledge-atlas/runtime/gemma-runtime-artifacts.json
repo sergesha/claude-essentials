@@ -5,8 +5,8 @@
     "onnx/model_q4.onnx_data": "599962c3143b040de2dd05e5975be3e9091dd067cacc6a8f7186e3203bab9e02"
   },
   "runtime": {
-    "onnxruntime": "1.30.0",
-    "tokenizers": "0.22.2",
-    "numpy": "2.5.3"
+    "onnxruntime": "1.32.0",
+    "tokenizers": "0.23.3",
+    "numpy": "2.5.5"
   }
 }

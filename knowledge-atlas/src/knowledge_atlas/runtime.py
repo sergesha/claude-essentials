@@ -257,7 +257,7 @@ def _prepare_openwiki(root, pin, target, run, environment):
     pnpm_cli=pnpm/'package/bin/pnpm.mjs'
     (node.parent/'pnpm').symlink_to(os.path.relpath(pnpm_cli,node.parent))
     wiki=root/'openwiki'
-    _check_hash(wiki/'pnpm-lock.yaml',pin['lock_sha256'],'openwiki patched lock')
+    _check_hash(wiki/'pnpm-lock.yaml',pin['lock_sha256'],'openwiki upstream lock')
     store=root/'openwiki-build-store'
     install=[node,pnpm_cli,'install','--frozen-lockfile','--ignore-scripts','--store-dir',store]
     run('openwiki',install,wiki)
@@ -336,7 +336,7 @@ def _build_runtime(config: RuntimeConfig, *, image_revision: str | None = None) 
 
     def apply_patch(name, patch, directory):
         run(name, [tools['git'], 'apply', patch], directory)
-        if image_revision and name != 'openwiki':
+        if image_revision:
             for line in patch.read_text().splitlines():
                 if line.startswith('+++ b/'):
                     path = directory / line.removeprefix('+++ b/')
@@ -346,7 +346,7 @@ def _build_runtime(config: RuntimeConfig, *, image_revision: str | None = None) 
 
     for name, directory in (('openwiki', 'openwiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')):
         clone(name, pins[name]['repository'], pins[name]['revision'], root / directory)
-    for name, directory in (('openwiki', 'openwiki'), ('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')):
+    for name, directory in (('terminusdb', 'terminusdb'), ('vectorlink', 'vectorlink')):
         patch = assets / 'patches' / patches[name]['patch']
         _check_hash(patch, patches[name]['sha256'], name + ' patch')
         apply_patch(name, patch, root / directory)

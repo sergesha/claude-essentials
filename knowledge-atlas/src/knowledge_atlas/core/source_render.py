@@ -22,7 +22,7 @@ from .source_intake import CanonicalSource, SourceAsset
 MAP_VERSION = 1
 _DIRECT = "atlas-render:identity-utf8:v1"
 _CSV = "atlas-render:csv-identity:v1"
-_PDF = "atlas-render:pdf-pypdf-7.3.1:v1"
+_PDF = "atlas-render:pdf-pypdf-7.4.2:v1"
 _DOCX = "atlas-render:docx-python-docx-1.2.0-lxml-6.2.1:v1"
 _XLSX = "atlas-render:xlsx-openpyxl-3.1.5-lxml-6.2.1:v1"
 _PDF_MIME = "application/pdf"
@@ -183,7 +183,7 @@ def _csv(asset):
 
 
 def _pdf(asset):
-    _pin("pypdf", "7.3.1")
+    _pin("pypdf", "7.4.2")
     from pypdf import PdfReader
 
     reader = PdfReader(BytesIO(asset.raw), strict=True)

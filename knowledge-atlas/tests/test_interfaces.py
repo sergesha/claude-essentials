@@ -303,16 +303,16 @@ def test_mcp_sdk_discovers_tools_and_calls_same_service(tmp_path):
                 listed=await session.list_tools()
                 assert any(t.name=='atlas_atlas_create' for t in listed.tools)
                 response=await session.call_tool('atlas_atlas_status',{'atlas_id':str(uuid.uuid4()),'payload':{}})
-                assert response.isError
-                assert response.structuredContent['error']['code']=='atlas_not_found'
+                assert response.is_error
+                assert response.structured_content['error']['code']=='atlas_not_found'
                 accepted=await session.call_tool('atlas_atlas_create',{'request_id':str(uuid.uuid4()),'payload':{'path':str(tmp_path/'atlas')}})
-                assert not accepted.isError, accepted.structuredContent
-                operation=accepted.structuredContent
+                assert not accepted.is_error, accepted.structured_content
+                operation=accepted.structured_content
                 while operation['state'] in ('queued','running'):
                     await asyncio.sleep(.05)
                     polled=await session.call_tool('atlas_operation_read',{'payload':{'operation_id':operation['operation_id']}})
-                    assert not polled.isError, polled.structuredContent
-                    operation=polled.structuredContent
+                    assert not polled.is_error, polled.structured_content
+                    operation=polled.structured_content
                 assert operation['state']=='succeeded', operation
     try:asyncio.run(run())
     finally:AtlasClient(config['service_root']).stop()
