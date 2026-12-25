@@ -55,7 +55,7 @@ USER ubuntu
 RUN --mount=type=tmpfs,target=/tmp smoke_home="$(mktemp -d)" && \
     export HOME="$smoke_home" XDG_CACHE_HOME="$smoke_home/.cache" && \
     .venv/bin/python -c "from pathlib import Path; from knowledge_atlas.runtime import _validate_runtime,RuntimeConfig; _validate_runtime(RuntimeConfig(Path('/opt/atlas-seed')), check_model=False)" && \
-    /opt/atlas-seed/python/bin/python -c "import onnxruntime, tokenizers, numpy, pypdf, docx, openpyxl" && \
+    ORT_DISABLE_TELEMETRY=1 /opt/atlas-seed/python/bin/python -c "import onnxruntime, tokenizers, numpy, pypdf, docx, openpyxl" && \
     /opt/atlas-seed/native-tools/node/bin/node --version && \
     /opt/atlas-seed/native-tools/swipl/bin/swipl --version && \
     echo '{"filename":"fixture.md","text":"Image build check"}' | /opt/atlas-seed/extract/target/debug/poc9-extract prepare >/dev/null && test ! -e /opt/atlas-seed/model && \
