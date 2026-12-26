@@ -93,9 +93,9 @@ class GateTest(unittest.TestCase):
             self.assertEqual(gate.outcome([result], []), ("incomplete", 2))
             self.assertTrue(result["errors"])
 
-    def debian_temp(self, description, notes="", *, issue_name=None, fields=None, responses=None):
+    def debian_temp(self, description, notes="", *, issue_name=None, fields=None, responses=None,
+                    identifier="TEMP-0000000-402D17"):
         from urllib.error import HTTPError
-        identifier = "TEMP-0000000-402D17"
         issue_url = "https://security-tracker.debian.org/tracker/" + identifier
         name = issue_name or identifier
         raw = (f"<html><head><title>{name}</title></head><body><header><h1>{name}</h1></header>"
@@ -187,6 +187,75 @@ class GateTest(unittest.TestCase):
                 self.assertEqual(gate.outcome([result], [])[0], "incomplete")
                 self.assertEqual(result["matched_kev"], [KEV])
                 self.assertFalse(any(r["url"].startswith("https://example.org/") for r in receipts))
+
+    def test_debian_xz_documentation_and_repository_advisory(self):
+        # Reproduce the three Debian tracker note layouts that made Redis
+        # Memory image scans incomplete on 2026-12-20.
+        records = [
+            ("TEMP-0000000-071C74", "GHSA-vhhh-g38j-pr8q", "LZMA2 encoder data corruption",
+             "ghsa_vhhh_g38j_pr8q_lzma2_encoder_data_corruption", "medium"),
+            ("TEMP-0000000-6EAC3E", "GHSA-6237-3fq8-r2hg", "x86 filter deadlock and data corruption",
+             "x86_filter_deadlock_and_data_corruption", "low"),
+            ("TEMP-0000000-BA0480", "GHSA-jvh7-x64f-69mg", "Threaded encoder reinitialization bugs",
+             "threaded_encoder_reinit_bugs", "medium"),
+        ]
+        for temp, ghsa, description, anchor, severity in records:
+            docs = "https://tukaani.org/xz/#_" + anchor
+            web = "https://github.com/tukaani-project/xz/security/advisories/" + ghsa
+            api = "https://api.github.com/repos/tukaani-project/xz/security-advisories/" + ghsa
+            osv = "https://api.osv.dev/v1/vulns/" + ghsa
+            note = f'<a href="{docs}">{docs}</a><br/><a href="{web}">{web}</a><br/>'
+            repo = {"ghsa_id": ghsa, "state": "published", "html_url": web, "url": api,
+                    "cve_id": None, "identifiers": [{"type": "GHSA", "value": ghsa}], "severity": severity}
+            assigned = dict(repo, cve_id=KEV, identifiers=repo["identifiers"] + [{"type": "CVE", "value": KEV}])
+            for upstream, secondary, expected_status, expected_kev in [
+                (repo, 404, "pass", []),
+                (repo, {"id": ghsa, "aliases": [KEV]}, "blocked", [KEV]),
+                (assigned, 404, "blocked", [KEV]),
+                (404, 404, "incomplete", []),
+                (dict(repo, state="draft"), 404, "incomplete", []),
+                (repo, 429, "incomplete", []),
+            ]:
+                with self.subTest(temp=temp, status=expected_status, secondary=secondary):
+                    result, receipts, digest = self.debian_temp(
+                        ghsa + ": " + description, note, identifier=temp,
+                        fields={"PkgName": "liblzma5", "InstalledVersion": "5.8.1-1+deb13u2",
+                                "Severity": "UNKNOWN"}, responses={api: upstream, osv: secondary})
+                    self.assertEqual(gate.outcome([result], [])[0], expected_status)
+                    self.assertEqual(result["matched_kev"], expected_kev)
+                    self.assertEqual(result["finding"]["VulnerabilityID"], temp)
+                    self.assertEqual(result["finding"]["PkgName"], "liblzma5")
+                    debian = next(r for r in receipts if r["source"] == "debian")
+                    self.assertEqual(debian["sha256"], digest)
+                    self.assertEqual(debian["record"]["documentation_references"], [docs])
+                    self.assertEqual({r["url"] for r in receipts}, {result["finding"]["PrimaryURL"], api, osv})
+                    self.assertTrue(any(e["to"] == ghsa and e.get("sha256") == digest
+                                        for e in result["aliases"]["edges"]))
+
+    def test_debian_xz_documentation_rejects_ambiguous_references(self):
+        ghsa = "GHSA-vhhh-g38j-pr8q"
+        web = "https://github.com/tukaani-project/xz/security/advisories/" + ghsa
+        docs = "https://tukaani.org/xz/#_ghsa_vhhh_g38j_pr8q_lzma2_encoder_data_corruption"
+        def link(url, label=None):
+            return f'<a href="{url}">{label or url}</a><br/>'
+        good = link(web)
+        doc = link(docs)
+        for note in [
+            doc,  # no repository confirmation
+            doc + doc + good,
+            doc + link(web.replace("tukaani-project/", "other/")),
+            doc + link(web.replace(ghsa, GHSA)),
+            link(docs, "XZ docs") + good,
+            link(docs.replace("tukaani.org", "tukaani.org.evil.example")) + good,
+            link("https://tukaani.org/xz/#_ghsa_6237_3fq8_r2hg") + good,
+            link("https://tukaani.org/xz/#_cve_2024_22222") + good,
+            link("https://tukaani.org/xz/#_ghsa_vhhh_g38j_pr8q_cve_2024_22222") + good,
+            link("https://tukaani.org/xz/#_corruption") + good + link("https://example.org/unknown"),
+        ]:
+            with self.subTest(note=note):
+                result, _, _ = self.debian_temp(ghsa + ": example", note, fields={"VendorIDs": [KEV]})
+                self.assertEqual(gate.outcome([result], [])[0], "incomplete")
+                self.assertEqual(result["matched_kev"], [KEV])
 
     def test_freshness_and_unavailable_evidence(self):
         gate.check_db(db(NOW), NOW)
