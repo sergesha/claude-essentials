@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.10.0...knowledge-atlas-v0.10.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **knowledge-atlas:** recover verified source imports and distinguish Wiki author stops ([#218](https://github.com/sergesha/claude-essentials/issues/218)) ([92dae5e](https://github.com/sergesha/claude-essentials/commit/92dae5ecf828accd308677aff209b1946af15916))
+
 ## [0.10.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.9.1...knowledge-atlas-v0.10.0) (2026-12-31)
 
 
