@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.9.1...knowledge-atlas-v0.10.0) (2026-12-31)
+
+
+### Features
+
+* **knowledge-atlas:** preserve relation polarity, improve evidence selection and track indexing progress ([#216](https://github.com/sergesha/claude-essentials/issues/216)) ([8f121b3](https://github.com/sergesha/claude-essentials/commit/8f121b33568e8e01479ca01022f239f7dde82158))
+
 ## [0.9.1](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.9.0...knowledge-atlas-v0.9.1) (2026-12-25)
 
 
