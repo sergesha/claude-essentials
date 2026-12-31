@@ -109,12 +109,36 @@ class SessionClient:
 
 def tools_for(*, attach_existing=False):
     descriptions = {
-        'atlas.connect': 'Attach this MCP connection to an already running exact Docker container name.',
-        'atlas.open': 'Verify a registered project by its atlas_id UUID.',
+        'atlas.connect': 'Attach a fresh connection to a running Docker container by exact name. Verify container ID and version.',
+        'atlas.list': 'List registered projects on this service with atlas_id, status and current publication.',
+        'atlas.open': 'Verify the project UUID and get its current READY publication for subsequent reads.',
+        'atlas.status': 'Check runtime, active operations, candidate decisions and publication for this project.',
+        'atlas.create': 'Create a project at an unused absolute service path. Poll the returned operation for the UUID.',
+        'wiki.pages': 'List visible Wiki pages and source records. Pass data.sources[].id to evidence.read for full source text.',
+        'wiki.read': 'Get data.page.content for a Wiki page using data.pages[].id from wiki.pages.',
+        'question.ask': 'Generate a cited answer from bounded published evidence. Inspect coverage, unknowns and truncation.',
+        'search': 'Rank published passages by hybrid, text or vector search, or filter normalized values. Open hit record IDs with evidence.read.',
+        'evidence.read': 'Read a published record by record_id. For source IDs from wiki.pages, data.record.text holds canonical text. Set expand for graph paths.',
+        'knowledge.apply': 'Assess a structured knowledge entry in context. Source and Wiki evidence can return retrieval_only.',
+        'history': 'List published history or trace a record by ID within the selected history.',
+        'diff': 'Compare exact before and after publication IDs, optionally for a specific record.',
+        'sources.submit': 'Propose a source import, update or explicit removal. Keep source IDs stable. Poll for a candidate to review.',
+        'candidate.inspect': 'Review an exact candidate against its base, including provenance, type questions, composition diff and unresolved statements.',
+        'candidate.decide': 'Record authorized acceptance or rejection of a reviewed candidate. Check publication separately.',
+        'candidate.revise': 'Propose edits to a candidate. Inspect the returned replacement before deciding.',
+        'type.decide': 'Review a proposed relation type. Accept, reuse or reject it and inspect the new candidate before knowledge acceptance.',
+        'knowledge.revise': 'Propose corrections or withdrawal of published knowledge and inspect dependent impact.',
+        'feedback.record': 'Propose feedback about an applied record using the exact applied publication and raw report.',
+        'packages.inspect': 'Inspect the packages composing the selected publication and their pinned revisions.',
+        'packages.configure': 'Propose the complete desired child package layout. Review the composition diff before acceptance.',
+        'archive.export': 'Export a portable project ZIP to a new service-side file and poll the operation.',
+        'archive.restore': 'Restore a portable ZIP into an unused service-side destination and rebuild projections.',
+        'operation.read': 'Poll a durable operation by operation_id. Check state, result or error before taking further action.',
+        'operation.resume': 'Request compatible recovery of inactive work with the original operation_id and a fresh request_id. Omit project selectors.',
     }
     tools = [
         {'name': 'atlas_' + name.replace('.', '_'),
-         'description': descriptions.get(name, 'Knowledge Atlas ' + name),
+         'description': descriptions[name],
          'inputSchema': model.model_json_schema()}
         for name, model in (MODELS if attach_existing else MCP_MODELS).items()
     ]

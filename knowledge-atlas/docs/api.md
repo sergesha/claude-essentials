@@ -2,6 +2,153 @@
 
 The shared handler registry is the domain boundary. HTTP, MCP and Python clients use the same implemented backend; these examples describe action requests.
 
+## Working through MCP
+
+Start with [connection and project selection](#connecting-mcp-to-a-service).
+These examples show the arguments inside a tool call. Substitute the actual UUID,
+full publication OID and record IDs from this service. Read fields below relative
+to `structuredContent`. Check `error.code` and `error.message` before using data.
+Inspect the current tool schema for optional fields.
+
+### List everything in the selected documents
+
+For a complete inventory, such as all dependencies named in project notes,
+record the top-level `publication` returned by `atlas_atlas_open`. Use that same
+value throughout. If no publication exists, inspect `atlas_atlas_status` before
+trying to read published material.
+
+1. Call `atlas_wiki_pages` with the project and pinned version.
+
+   ```json
+   {"atlas_id":"<UUID>","publication":"<OID>"}
+   ```
+
+2. Select the requested set from `data.sources`. Preserve the exact opaque
+   `id` for each entry, even when two files have the same `name`. Pass each
+   source record ID to `atlas_evidence_read`.
+
+   ```json
+   {"atlas_id":"<UUID>","publication":"<OID>","payload":{"record_id":"<data.sources[i].id>"}}
+   ```
+
+3. Check `publication`, `data.record["@id"]` and `data.record.kind` (`source`).
+   Read `data.record.text` in full. This is canonical text. For a converted
+   binary, the exact original bytes are available through the corresponding
+   [candidate inspection](#source-ingestion-and-update). Decode the JSON string
+   `data.record.payload` for the stable ingestion `source_id` and available
+   provenance. For a direct update, reuse the stable ID in its owning project.
+   If a record is mounted from a child, check `package_id` and `local_record_id`.
+   Update and publish the child separately, then review the parent's updated pin.
+   Refresh captured material through the configured route.
+4. Keep each finding with its source name, record ID and supporting passage.
+   Preserve versions, exceptions and whether a proposal was actually adopted.
+   Report how many requested IDs were read out of the selected total. If the
+   client clips the display, open the saved tool result or read
+   `structuredContent` in an MCP client. If the full response is unavailable,
+   count the text as a gap. The graph `limit` controls
+   expansion, not pagination through a document.
+
+For a **Wiki page** use `atlas_wiki_read` with the same selectors and
+`payload.page_id` from `data.pages[i].id`. Read `data.page.content`.
+Summaries and source records answer different questions.
+
+### Find and check a specific claim
+
+- For ranked evidence call `atlas_search` with the selectors above and, for
+  example, `"payload":{"query":"handling expired requests","mode":"hybrid","count":5}`.
+  Inspect `data.hits[].record["@id"]`, the matched span and surrounding text.
+  Use `fts` for lexical matches or `vector` for semantic similarity. Search in
+  the source language if a translated term misses. Several hits may share one
+  passage. [Normalized filters](#experimental-normalized-value-search) support
+  exact numeric, temporal and text constraints.
+- For a generated answer call `atlas_question_ask` with
+  `"payload":{"question":"When does a request expire?"}`. Report
+  `data.coverage`, `data.unknowns` and any `data.bounds.truncated`.
+  Each string in `data.citations` is a record ID. Open it to check support. Treat
+  `partial` and `insufficient` as limits on the answer.
+- For a linked explanation call `atlas_evidence_read` with a returned record ID.
+
+  ```json
+  {"atlas_id":"<UUID>","publication":"<OID>","payload":{"record_id":"<record ID>","expand":true,"depth":1,"limit":40}}
+  ```
+
+  Inspect `records`, `paths`, `edges` and `truncated` in `data.expansion`. Read direction,
+  participants, polarity and qualifiers together. Verify the original wording
+  when a compact label could change the meaning. Missing neighbours within
+  this depth do not prove absence.
+- For a past answer select a historical publication using `as_known_at`
+  instead of `publication`. Retain the returned publication for follow-up
+  reads. Use `atlas_history` and `atlas_diff` with the appropriate
+  [history selectors](#published-reads-and-application).
+
+### Import, review and recover
+
+1. For a new project call `atlas_atlas_create` with a new `request_id` UUID
+   and `payload.path` pointing to an unused absolute service-side path,
+   for example `/data/projects/notes` on a writable Docker data volume.
+   Poll the operation and open `result.data.atlas_id`. For an existing
+   project open the registered UUID directly. Check current READY.
+2. Submit authorized [source changes](#source-ingestion-and-update) through
+   `atlas_sources_submit`. Use `atlas_id`, a fresh canonical UUID in
+   `request_id`, the reviewed READY in `expected_publication` (null for
+   first import) and the documented payload. Keep IDs stable across edits.
+   Omitted sources remain. Remove only explicit IDs. For external systems
+   use [configured capture routes](connector-capture.md).
+3. Keep the returned `operation_id`. Poll `atlas_operation_read` on the same
+   service with `{"payload":{"operation_id":"<operation ID>"}}` while
+   `state` is `queued` or `running`. On success inspect `result.data`.
+   On failure inspect `error` and retained evidence. Keep private logs local.
+4. Call `atlas_candidate_inspect` with `atlas_id` and
+   `{"payload":{"candidate":"<result.data.candidate>"}}`. Compare the snapshot
+   with `data.before`. Check `data.composition_diff`, provenance, type questions,
+   unresolved statements and disputed attribution. Verify that
+   `data.snapshot.manifest.proposal_base_publication` exists and equals the
+   current `publication`, including null on first import. For [type decisions](#type-decisions) use
+   `atlas_type_decide`. For requested edits use `atlas_candidate_revise`.
+   Inspect each replacement candidate before deciding.
+5. Under the user's applicable authority call `atlas_candidate_decide` for
+   the exact reviewed candidate with the same base and a fresh request UUID.
+   Include `action` (`accept` or `reject`), candidate, actor, kind, reason and
+   timezone-aware `decided_at` in the payload. This request UUID is the
+   knowledge decision ID. A supplied human label does not prove identity.
+   Poll and check `atlas_atlas_status` for the candidate and READY. Report
+   accepted content awaiting publication separately. If `result.data.status`
+   is `accepted_pending_publication`, inspect `result.data.publication_error`
+   and recover the original operation without a second acceptance. If the
+   candidate base is stale or missing, obtain a new candidate on the current
+   base and review it before deciding.
+
+After a disconnect, reconnect to the same deployment and check the operation
+first. If its ID was lost, `atlas_atlas_status` lists queued and running
+operations in `data.active_operations`. Use a known operation ID or the
+exact original request and UUID for an authorized retry. A new submission
+UUID could duplicate work.
+For authorized recovery of eligible inactive work call `atlas_operation_resume`
+with only these arguments.
+
+```json
+{"request_id":"<fresh UUID>","payload":{"operation_id":"<original operation ID>"}}
+```
+
+Poll again. A direct source import may return `result.data.recovery` of
+`restart` or `continue`. On `unsafe_resume` inspect prior effects before
+considering a new reviewed submission. On `wiki_blocked` use the reported
+reason and local evidence. Avoid replaying an uncertain dispatch.
+See [operations](operations.md) for publication recovery.
+
+### Use and maintain reviewed knowledge
+
+For feedback and corrections inspect `result.data.impact` and
+`result.data.wiki_impact` on the completed operation.
+
+| Goal | Tools and interpretation |
+| --- | --- |
+| Assess a case | `atlas_knowledge_apply` takes a record ID and context. Report status, grounds, conflicts and unknowns. `retrieval_only` means the record supplies evidence without a deterministic recommendation. |
+| Report an outcome | `atlas_feedback_record` keeps the exact applied publication and report. Check [feedback and corrections](#feedback-and-corrections) for the JSON text format. |
+| Correct published material | `atlas_knowledge_revise` proposes a correction. Inspect dependent impact and review the new candidate. |
+| Inspect or compose packages | `atlas_packages_inspect` shows the selected closure. `atlas_packages_configure` proposes the [entire child layout](composition.md) with exact publication pins. Review removals as well as additions. |
+| Move a project | `atlas_archive_export` writes a portable ZIP. `atlas_archive_restore` needs an unused destination and a prepared runtime for rebuilding projections. Follow [archive requirements](archives.md). Verify the restored project and publication. |
+
 ## Connecting MCP to a service
 
 To use Docker, call `atlas_atlas_connect` first on a fresh MCP connection:
@@ -98,6 +245,13 @@ Omitting a source preserves it. Connector absence is not a tombstone; partial/co
 The result identifies an immutable `candidate` with `status: pending_review`, unresolved assertions and retained attempt evidence. It does not accept knowledge or publish READY. Candidate inspection retains the existing canonical text fields and exposes exact binary originals as digest-keyed `original_b64` objects, plus source lineage and Claim proofs. Native Wiki edits and unchanged Utopia parsing/alignment retain their separate responsibilities. Exact extraction reuse and compatible page updates use PoC9's retained profile/native-binary/codec identities and complete-current-page statement-reference behavior.
 
 ## Type decisions
+
+`data.type_questions` includes past decisions. From the inspected candidate
+choose an entry with nonempty `indices`. Look up every index in
+`data.snapshot.relations.relations`. Each row or its pending `typed_refinement`
+must have `status: needs_human` and a `decision_id` matching the entry's `id`.
+Pass that ID as `payload.decision_id`. If the service reports
+`type_decision_unavailable`, inspect the current candidate again.
 
 `type.decide` takes a candidate OID, current `decision_id`, `action` (`accept`, `reuse` or `reject`), actor, reason and recording time. `reuse` names an existing `type_id`. It calls the retained catalogue decision and native realignment path, creating a new candidate. Shared disputed types remain grouped; admitting a type does not accept underlying knowledge. Unmapped assertions remain unresolved, and rejected assertions remain visible.
 

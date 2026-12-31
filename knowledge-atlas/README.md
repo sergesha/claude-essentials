@@ -1,5 +1,9 @@
 # Knowledge Atlas
 
+For Codex and Claude Code, start with the [operator guide](skills/knowledge-atlas/SKILL.md)
+and [MCP examples](docs/api.md#working-through-mcp) for reading complete sources,
+checking citations, reviewing imports and recovering interrupted work.
+
 Reviewed, versioned knowledge for Codex and Claude Code. Reuses PoC9's native
 Wiki/Utopia pipeline, canonical Git packages, publication-selected graph/search,
 knowledge application and portable historical vectors. The plugin adds durable
