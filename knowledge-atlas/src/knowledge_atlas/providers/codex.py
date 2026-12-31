@@ -88,6 +88,8 @@ class CodexProvider:
             response = json.loads((evidence / 'stdout.txt').read_text())
             if not isinstance(response, dict):
                 raise ValueError('object required')
+            if stage == 'wiki' and response.get('status') == 'invalid':
+                raise ProviderError('invalid_provider_response', 'Missing or invalid Wiki author completion')
             return response
         except ValueError as error:
             raise ProviderError('invalid_provider_response', f'Codex returned invalid JSON; evidence: {evidence}') from error

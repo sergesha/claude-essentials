@@ -62,6 +62,7 @@ def main():
         with (artifacts/'codex-events.jsonl').open('w') as stdout, (artifacts/'codex-stderr.txt').open('w') as stderr:
             run = subprocess.run(command, input=prompt, text=True, stdout=stdout, stderr=stderr)
         answers = []
+        event = {}
         for line in (artifacts/'codex-events.jsonl').read_text().splitlines():
             event = json.loads(line)
             item = event.get('item', {})
@@ -71,16 +72,19 @@ def main():
             completion = json.loads(answers[-1]) if answers else {}
         except (json.JSONDecodeError, TypeError):
             completion = {}
-        status = completion.get('status', 'blocked')
-        if status not in {'completed','blocked'}:
-            status = 'blocked'
-        summary = completion.get('summary', 'Missing valid completion metadata')
+        valid = (isinstance(completion, dict) and set(completion) == {'status', 'summary'}
+                 and completion['status'] in ('completed', 'blocked')
+                 and isinstance(completion['summary'], str) and completion['summary'].strip())
+        status = completion['status'] if valid else 'invalid'
+        if status == 'blocked' and event.get('type') != 'turn.completed':
+            status = 'invalid'
+        summary = completion['summary'] if valid else 'Missing valid completion metadata'
         evidence = {'returncode':run.returncode, 'final_message':answers[-1] if answers else None,
                     'trace':str(artifacts/'codex-events.jsonl'),
                     'stderr':str(artifacts/'codex-stderr.txt'), 'model':args.model,
                     'status':status, 'summary':summary}
         (artifacts/'codex-result.json').write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
-        if run.returncode or status != 'completed':
+        if run.returncode or (not native and status != 'completed'):
             print(json.dumps(evidence), file=sys.stderr)
             return run.returncode or 1
         print(json.dumps(evidence, ensure_ascii=False))

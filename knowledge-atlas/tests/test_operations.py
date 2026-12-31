@@ -118,6 +118,10 @@ def test_create_open_status_preserve_native_identity(tmp_path):
         ActionContext.for_read(other, request_open)
 
 
+def refuse_reconciliation(_):
+    raise AtlasError('unsafe_resume', 'cannot reconcile')
+
+
 def test_resume_requires_reconciliation_and_new_workspace(tmp_path):
     context = ServiceContext(tmp_path/'service', handlers={'atlas.create':blocking_handler})
     operation = submit(context, request(path=str(tmp_path/'atlas'), release=str(tmp_path/'release')))
@@ -125,6 +129,12 @@ def test_resume_requires_reconciliation_and_new_workspace(tmp_path):
     wait_for(context, operation.operation_id, 'running')
     process.terminate(); process.join(10)
     previous = inspect_operation(context, operation.operation_id)
+    with pytest.raises(AtlasError, match='unsafe_resume'):
+        resume(context, operation.operation_id, str(uuid.uuid4()))
+    assert inspect_operation(context, operation.operation_id) == previous
+    assert not (previous.evidence.parent/'2').exists()
+
+    context.recoveries['atlas.create'] = refuse_reconciliation
     resumed = resume(context, operation.operation_id, str(uuid.uuid4()))
     assert resumed.attempt == 2
     assert resumed.evidence != previous.evidence
@@ -878,9 +888,48 @@ def test_resume_refuses_changed_selectors_on_exact_retry(tmp_path, selection):
     original = submit(service, request(path=str(tmp_path / 'project')))
     with database(service) as db:
         db.execute("UPDATE operations SET state='failed' WHERE operation_id=?", (original.operation_id,))
+    service.recoveries['atlas.create'] = lambda _: None
     body = {'request_id': str(uuid.uuid4()), 'payload': {'operation_id': original.operation_id}}
     status, resumed = invoke(service, parse_request('operation.resume', body))
     assert status == 202 and resumed.attempt == 2
     with pytest.raises(AtlasError, match='invalid_request|request_conflict'):
         invoke(service, parse_request('operation.resume', {**body, **selection}))
     assert invoke(service, parse_request('operation.resume', body))[1] == resumed
+
+
+@pytest.mark.parametrize('change', ['none', 'base', 'capture', 'uncertain', 'unconfigured'])
+def test_source_restart_before_dispatch(tmp_path, monkeypatch, change):
+    from knowledge_atlas.worker import run_next
+    from knowledge_atlas.core.git_store import GitStore, git
+    from knowledge_atlas import native_pipeline
+    from knowledge_atlas.contracts import RuntimeConfig
+    runtime = None if change == 'unconfigured' else RuntimeConfig(tmp_path/'runtime')
+    service = ServiceContext(tmp_path/'service', runtime=runtime)
+    dest = tmp_path/'atlas'
+    creation = submit(service, request(path=str(dest)))
+    run_next(service)
+    aid = inspect_operation(service, creation.operation_id).result.data['atlas_id']
+    payload = {'sources':[dict(source_id='a', name='a.md', content='A')]}
+    if change == 'capture':
+        payload['captures'] = [{'route_id':'remote'}]
+    op = submit(service, ActionRequest('sources.submit', atlas_id=aid, request_id=str(uuid.uuid4()), payload=payload))
+    run_next(service)
+    first = inspect_operation(service, op.operation_id)
+    assert first.error['code'] == ('runtime_unavailable' if runtime is None else 'missing_component')
+    if change == 'base':
+        git(GitStore(dest).root, '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+            'commit', '--allow-empty', '-m', 'changed')
+    if change == 'uncertain':
+        (first.evidence/'native-request.json').write_text('{}')
+    if change != 'none':
+        with pytest.raises(AtlasError, match='unsafe_resume|stale_publication'):
+            resume(service, op.operation_id, str(uuid.uuid4()))
+        assert inspect_operation(service, op.operation_id) == first
+        return
+    resumed = resume(service, op.operation_id, str(uuid.uuid4()))
+    monkeypatch.setattr(native_pipeline, 'run_native', lambda context: ActionResult(data={'status':'pending_review'}))
+    run_next(service)
+    done = inspect_operation(service, op.operation_id)
+    assert done.state == 'succeeded' and done.result.data['recovery'] == 'restart'
+    assert done.evidence == resumed.evidence != first.evidence
+    assert (first.evidence/'error.json').exists()

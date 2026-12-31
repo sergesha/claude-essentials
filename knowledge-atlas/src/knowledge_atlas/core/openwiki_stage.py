@@ -240,6 +240,29 @@ def validate_withdrawn_prose(previous,current):
             raise ValueError('withdrawn native Claim retained verbatim in current Wiki: '+old['id'])
 
 
+def planning_only(workspace, source_set):
+    # Positive proof of an untouched initial run. Missing records are not proof.
+    root = workspace/'repo'
+    wiki = root/'openwiki'
+    try:
+        if (workspace/'native-completion.json').exists() or {p.name for p in wiki.iterdir()} != {'.run.json', '.last-update.json'}:
+            return False
+        run = json.loads((wiki/'.run.json').read_text())
+        begin = json.loads((workspace/'native-calls.jsonl').read_text())
+        result = begin['result']['structuredContent']
+        return (begin['tool'] == 'openwiki_begin' and begin['result']['isError'] is False
+                and result['status'] == 'active' and result['root'] == str(root)
+                and run['mode'] == result['mode'] == 'init' and run['initialPages'] == []
+                and run['phase'] == result['phase'] == 'planning'
+                and run['runId'] and run['runId'] == result['runId']
+                and run['targetGitHead'] == _git(root, 'rev-parse', 'HEAD')
+                and not _git(root, 'diff', '--name-only', 'HEAD')
+                and all(contained(root, source_path(src.producer_path)).read_bytes() == src.text.encode()
+                        for src in source_set.canonical))
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+        return False
+
+
 class OpenWikiStage:
     def __init__(self,workspace,*,openwiki_root=None):
         self.workspace=Path(workspace).resolve()
@@ -336,6 +359,13 @@ class OpenWikiStage:
                 if agent is None:raise ValueError('native author required')
                 evidence=await agent(request)
                 dump(workspace/'agent-result.json',evidence)
+                if (host == 'codex' and isinstance(evidence, dict) and evidence.get('status') == 'blocked'
+                        and evidence.get('returncode') == 0 and isinstance(evidence.get('summary'), str)
+                        and evidence['summary'].strip()):
+                    from ..providers.base import ProviderError
+                    reason = ('incomplete source review' if evidence['summary'].startswith('source_review_incomplete:')
+                              else 'author reported a blocker')
+                    raise ProviderError('wiki_blocked', reason, delivery='received')
                 if not isinstance(evidence,dict) or evidence.get('status')!='completed':
                     raise ValueError('agent did not complete native Code Brain workflow')
                 completion=json.loads((workspace/'native-completion.json').read_text()) if (workspace/'native-completion.json').exists() else {}

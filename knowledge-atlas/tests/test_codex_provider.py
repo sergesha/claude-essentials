@@ -150,3 +150,26 @@ def test_configured_models_default_to_shipped_stages_and_freeze_cli_identity(tmp
     with pytest.raises(ProviderError) as error:
         models({'operation':'phrase','messages':[{'role':'system','content':'SYSTEM'},{'role':'user','content':'USER'}]})
     assert error.value.code == 'provider_identity_changed'
+
+
+@pytest.mark.parametrize('final, expected', [
+    ('{"status":"blocked","summary":"private reason"}', 'blocked'),
+    ('{"status":"blocked"}', 'invalid_provider_response'),
+    ('not JSON', 'invalid_provider_response'), ('', 'invalid_provider_response'),
+])
+def test_wiki_final_is_distinct_from_transport(tmp_path, final, expected):
+    import asyncio
+    import json
+    from knowledge_atlas.providers.codex import CodexProvider
+    binary, _ = fake_codex(tmp_path)
+    event = {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': final}}
+    binary.write_text(binary.read_text().rsplit('print(json.dumps(', 1)[0] +
+                      f'print({json.dumps(event)!r})\n' + 'print(\'{"type":"turn.completed"}\')\n')
+    request = dict(workspace=str(tmp_path), native_dist='fixture', mcp={'command':'unused', 'args':[]})
+    try:
+        answer = asyncio.run(CodexProvider(str(binary)).wiki(
+            request, resolve_profile(default_profiles(), 'wiki'), tmp_path/'call'))
+    except ProviderError as error:
+        assert error.code == expected
+    else:
+        assert answer['status'] == expected == 'blocked'
