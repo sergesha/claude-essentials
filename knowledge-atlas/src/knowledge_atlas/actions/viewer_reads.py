@@ -39,6 +39,17 @@ def explore(context, reader):
     return ask(context,reader)
 
 
+def _evidence_text(text, span, limit):
+    if len(text) <= limit or not isinstance(span, dict):
+        return text[:limit]
+    start, end = span.get('start'), span.get('end')
+    if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(text):
+        return text[:limit]
+    margin = max(0, limit - (end - start)) // 2
+    offset = min(len(text) - limit, max(0, start - margin))
+    return text[offset:offset + limit]
+
+
 def ask(context,reader):
     from .reads import _projection_result
     from ..core.model_config import ConfiguredModels
@@ -47,21 +58,25 @@ def ask(context,reader):
         raise AtlasError('invalid_request','question must contain 1 to 4096 characters')
     if type(count) is not int or not 1<=count<=10:
         raise AtlasError('invalid_request','count must be between 1 and 10')
-    result=reader.search(question,mode='hybrid',count=count)
+    eligible = {rid for rid, record in reader.records.items() if record['kind'] != 'entity'}
+    result = reader.search(question, mode='hybrid', count=count, eligible=eligible, distinct_passages=True)
     _projection_result(result)
     supplied=[]
     for hit in result.get('hits',[])[:count]:
         item=reader.retrieve_evidence(hit['record']['@id'])
-        if item: supplied.append(item['record'])
+        if item:
+            record = item['record']
+            same_text = record['@id'] == hit['record']['@id'] and record['text'] == hit['record']['text']
+            supplied.append((record, hit.get('matched_span') if same_text else None))
     if not supplied:
         return ActionResult(data={'status':'insufficient_evidence','coverage':'insufficient','answer':'No evidence was retrieved for this question.',
             'citations':[],'unknowns':['The selected publication does not supply retrieved evidence.'],
             'evidence':[],'bounds':{'retrieved':0,'limit':count,'truncated':False}},publication=reader.publication)
     allowance=48000//(2*len(supplied));truncated=False;evidence=[]
-    for r in supplied:
+    for r, span in supplied:
         text=r['text'];payload=r['payload']
         truncated=truncated or len(text)>allowance or len(payload)>allowance
-        evidence.append({'record_id':r['@id'],'kind':r['kind'],'text':text[:allowance],
+        evidence.append({'record_id':r['@id'],'kind':r['kind'],'text':_evidence_text(text, span, allowance),
                          'payload':payload[:allowance]})
     location=context.service.service_root/'read-attempts'/str(uuid.uuid4())
     location.mkdir(parents=True,exist_ok=False,mode=0o700)

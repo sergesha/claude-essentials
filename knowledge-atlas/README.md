@@ -16,12 +16,16 @@ publication-bound questions and explicit clarification review. Docker is the
 recommended qualified ARM64 deployment; native remains supported. Viewer-specific
 verification is recorded separately from the established backend qualification.
 
-**Experimental OpenWiki branch (W1 + W4):** native Code Brain now authors
-review candidates from exact UTF-8/original documents and configured raw Git/MCP
-capture. Utopia extraction and Atlas review/publication remain unchanged. See
-[OpenWiki integration](docs/openwiki-integration.md) for source maps,
-Claim evidence and recovery. This branch is not a qualified image or released
-update; the preceding release descriptions are historical.
+[OpenWiki](docs/openwiki-integration.md) prepares draft pages and source
+citations. Utopia extracts statements from those pages. Atlas shows signed
+relations in the graph and can use the original documents when answering
+questions. Indexing reports progress while the selected revision is being
+prepared.
+
+**Known limitations.** Generated Wiki pages can omit conditions or exceptions.
+Graph labels can be broader or narrower than the statements they describe.
+Check the cited source when the distinction affects a decision. Several search
+results can refer to the same passage and provide no independent support.
 
 Start with [installation](docs/installation.md), then [provider configuration](docs/providers.md)
 and [API usage](docs/api.md). See [operations and review](docs/operations.md),
@@ -76,6 +80,66 @@ Use Python 3.12.16 and `uv sync --locked`, then `uv run pytest`. Native checks a
 explicitly configured. See the [integrated qualification procedures](docs/verification.md#integrated-qualification)
 for the prepared runtimes, exact ARM64 image and installed-wheel viewer. Run
 `uv run knowledge-atlas --help` for service and runtime commands.
+
+### Component boundaries
+
+Knowledge Atlas composes third-party components. Atlas coordinates their work,
+validates integration contracts, and manages review and publication. Implementing
+a component’s domain logic inside Atlas requires separate explicit approval.
+
+For each proposed change, check the following in order.
+
+1. Check what the installed component version supports.
+2. Check what the current upstream version supports.
+3. Test whether configuration alone can meet the requirement.
+4. Check whether changing how existing components work together is sufficient.
+5. If a capability is missing, identify which upstream component should provide it.
+
+Identifying where to extend a component does not authorize modifying it or
+submitting changes upstream.
+
+### Default relation selection
+
+The default profile asks Utopia to check each proposed meaning against the
+same participants, conditions, time and scope, including when reusing a type.
+For example, one failed identity check does not establish that the check can
+never guarantee identity. If the available types lose that distinction, the
+statement can remain untyped with its supporting quote intact.
+
+A local type must support a distinct search, grouping or comparison.
+Both automatic review and manual acceptance require a sign-neutral meaning.
+Review the actual definitions as well as the keys. A misleading name can
+hide a denial. Explicitly configured profiles keep their own instructions.
+
+### Relation polarity (D26)
+
+A binary relation uses a single type for affirmation and denial. For example,
+both “A supplies B” and “B is not supplied by A” use `supplies`, with A as
+the provider. The latter has `polarity: negative` and appears as `NOT supplies`
+in the graph. Explicit exclusion and contradiction remain distinct actions.
+
+The existing Utopia phrase call offers signed choices for each eligible
+relation. The adapter decodes only a validated selection. The temporary keys
+stay in the call trace. There is no separate model call to classify the sign.
+Larger requests and abstentions can affect runtime and ordinary fallback costs.
+When the scope is unclear or a literal cannot faithfully express a denial,
+leave the statement untyped with its supporting evidence.
+
+Build a fresh atlas from the sources. The shared catalog drops six negated
+entries. Existing unsigned catalogs and admission decisions are not migrated.
+Keep the old instance available separately until the new one has been checked.
+
+### Source coverage (D27)
+
+Keep one extraction path from source documents through OpenWiki to Utopia.
+Check the Wiki against the originals for missing claims, alternatives and
+conditions that change the meaning. Record the supporting source passages
+and check whether OpenWiki can restore the missing content. Citation span
+coverage alone does not measure how much meaning was preserved.
+
+If OpenWiki cannot recover a material omission, document the gap for review.
+Running a second extraction directly on the originals requires a separate
+decision.
 
 ## License
 

@@ -235,7 +235,7 @@ async function inspect(candidate){
  for(const question of result.data.type_questions||[]){
   const group=document.createElement('div');const pre=document.createElement('pre');pre.textContent=JSON.stringify(question,null,2);group.append(pre);
   const reuse=document.createElement('input');reuse.placeholder='Existing type ID for reuse';group.append(reuse);
-  for(const action of ['accept','reuse','reject'])group.append(button(action+' type',()=>{
+  for(const action of ['accept','reuse','reject'])group.append(button(action==='accept'?'Accept type and confirm its meaning is sign-neutral':action+' type',()=>{
    const payload={candidate:inspected.candidate,decision_id:question.id,action,actor:actor(),reason:reason(),recorded_at:new Date().toISOString()};
    if(action==='reuse')payload.type_id=reuse.value;
    return mutate('type.decide',payload,[$('actor'),$('reason'),...(action==='reuse'?[reuse]:[])]);

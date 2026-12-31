@@ -1,5 +1,7 @@
 """PoC9 operation routing adapted to explicit native provider instances."""
 import copy
+from contextlib import nullcontext
+from .provider_recovery import Policy, Recovery
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -22,7 +24,8 @@ def provider_for(name):
 
 class ConfiguredModels:
     def __init__(self, config_path=None, *, extract_effort=None,
-                 config=None, providers=None, evidence=None):
+                 config=None, providers=None, evidence=None, recovery=None, operation_id=None, recovery_root=None):
+        policy = Policy.parse(recovery) if recovery is not None else None
         if config is not None and config_path is not None:
             raise ProviderError('unsupported_configuration', 'Choose config or config_path')
         self.config = copy.deepcopy(config if config is not None else
@@ -41,6 +44,14 @@ class ConfiguredModels:
             for operation, profile in self.stage_profiles.items()}
         self.evidence = Path(evidence) if evidence else Path(tempfile.mkdtemp(prefix='knowledge-atlas-models-'))
 
+        self.recovery = Recovery(policy, recovery_root or self.evidence / 'attempts',
+                                 operation_id) if policy is not None else None
+
+    def _attempts(self, stage, request):
+        if self.recovery is None:
+            return (nullcontext(),)
+        return self.recovery.attempts(stage, self.stage_profiles[stage], request)
+
     def effective_profile(self, operation):
         return copy.deepcopy(self.profiles[operation])
 
@@ -50,11 +61,15 @@ class ConfiguredModels:
     def __call__(self, request):
         operation = request['operation']
         profile = self.stage_profiles[operation]
-        return self.providers[profile.provider].structured(request, profile, self.evidence / str(uuid.uuid4()))
+        for attempt in self._attempts(operation, request):
+            with attempt:
+                return self.providers[profile.provider].structured(request, profile, self.evidence / str(uuid.uuid4()))
 
     async def wiki(self, request):
         profile = self.stage_profiles['wiki']
-        return await self.providers[profile.provider].wiki(request, profile, self.evidence / str(uuid.uuid4()))
+        for attempt in self._attempts('wiki', request):
+            with attempt:
+                return await self.providers[profile.provider].wiki(request, profile, self.evidence / str(uuid.uuid4()))
 
 
 def configured_models(config_path=None, **kwargs):

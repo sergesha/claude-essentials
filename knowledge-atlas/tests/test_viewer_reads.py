@@ -127,3 +127,92 @@ def test_retrieved_evidence_can_still_be_insufficient(published, monkeypatch):
     result = read_action(read_context(published, 'question.ask', {'question': 'Material strength?'}))
     assert result.data['status'] == 'insufficient_evidence'
     assert result.data['citations'] == [rid]
+
+
+def test_question_uses_distinct_visible_passages_in_rank_order(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from knowledge_atlas.actions.viewer_reads import ask
+    from knowledge_atlas.core import model_config
+
+    reader = AtlasReader.__new__(AtlasReader)
+    reader.publication = 'p'
+    reader.receipt = {'graph_commit': 'g', 'acceptance_kind': 'synthetic'}
+    reader.records = {}
+    for rid, kind, page, package in [
+        ('label', 'entity', None, None), ('a', 'statement', 'one', None),
+        ('b', 'relation', 'one', None), ('c', 'attribute', 'two', None),
+        ('d', 'statement', 'one', 'child'), ('e', 'statement', None, None),
+        ('f', 'statement', None, None), ('hidden', 'statement', 'secret', None),
+    ]:
+        reader.records[rid] = {'@id': rid, 'kind': kind, 'text': 'Same words',
+                               'payload': json.dumps(dict(wiki_page=page, package_id=package,
+                                                          quote='Same words'))}
+    reader.policy = lambda: set(reader.records) - {'hidden'}
+    # The first eligible page is filled by two records of the same passage.
+    order = ['label', 'a'] + ['b'] * 999 + ['c', 'd', 'e', 'f', 'hidden']
+    docs = [{'@type': 'Chunk', '@id': str(i), 'record': rid, 'start': 0, 'end': 10}
+            for i, rid in enumerate(order)]
+
+    def search(method, path, body):
+        assert path.endswith('/commit/g') and body['exact_commit']
+        assert str(len(order) - 1) not in body['doc_id']
+        start = body['start']
+        ids = sorted(body['doc_id'], key=int)[start:start + body['count']]
+        return {'headers': {'terminusdb-data-version': 'commit:g'},
+                'body': [{'id': cid} for cid in ids]}
+
+    reader.graph = SimpleNamespace(database='fixture', trace=[{}], documents=lambda _: docs, call=search)
+    assert [h['record']['@id'] for h in reader.search('what', count=3)['hits']] == ['label', 'a', 'b']
+    calls = []
+
+    def answer(request):
+        calls.append(request)
+        return dict(coverage='answered', answer='Same words', citations=['a'], unknowns=[])
+
+    monkeypatch.setattr(model_config, 'ConfiguredModels', lambda **kw: answer)
+    context = SimpleNamespace(request=SimpleNamespace(payload={'question': 'what', 'count': 5}),
+                              service=SimpleNamespace(service_root=tmp_path), configuration={})
+    result = ask(context, reader)
+    assert [r['record_id'] for r in result.data['evidence']] == ['a', 'c', 'd', 'e', 'f']
+    assert reader.retrieve_evidence('b')['record']['@id'] == 'b'
+    reader.policy = lambda: {'label'}
+    assert ask(context, reader).data['status'] == 'insufficient_evidence'
+    assert len(calls) == 1
+
+
+def test_question_bounds_text_around_matching_characters(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from knowledge_atlas.actions.viewer_reads import ask
+    from knowledge_atlas.core import model_config
+
+    text = 'я' * 2396 + 'test only if allowed' + 'x' * 2000 + 'не разрешено' + 'z' * 300
+    late = text.index('не')
+    spans = [(late, late + 2), (2396, 2400), (200, 3000), (0, 3),
+             (-1, 2), (3000, 2999), (3000, len(text) + 1), (3000.0, 3010),
+             None, (late, late + 2)]
+    records = {str(i): {'@id': str(i), 'kind': 'statement', 'text': text, 'payload': 'p' * 2500}
+               for i in range(len(spans))}
+    records['3']['text'] = '短い文'
+    hits = [{'record': records[str(i)], 'matched_span': dict(zip(('start', 'end'), span)) if span else None}
+            for i, span in enumerate(spans)]
+    hits[-1]['record'] = dict(records['9'], text='different ' + text)
+    reader = SimpleNamespace(publication='p', records=records, search=lambda *a, **k: {'hits': hits},
+                             retrieve_evidence=lambda rid: {'record': records[rid]})
+    context = SimpleNamespace(request=SimpleNamespace(payload={'question': 'what', 'count': 10}),
+                              service=SimpleNamespace(service_root=tmp_path), configuration={})
+
+    def answer(request):
+        evidence = request['evidence']
+        assert 'не разрешено' in evidence[0]['text']
+        assert 'test only if allowed' in evidence[1]['text']
+        assert evidence[0]['text'] == text[-2400:]
+        assert evidence[1]['text'] == text[1198:3598]
+        assert evidence[2]['text'] == text[200:2600]
+        assert evidence[3]['text'] == '短い文'
+        assert all(r['text'] == text[:2400] for r in evidence[4:])
+        assert all(r['payload'] == 'p' * 2400 for r in evidence)
+        assert request['truncated']
+        return dict(coverage='partial', answer='test', citations=['1'], unknowns=[])
+
+    monkeypatch.setattr(model_config, 'ConfiguredModels', lambda **kw: answer)
+    assert ask(context, reader).data['citations'] == ['1']

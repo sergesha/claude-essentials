@@ -9,6 +9,8 @@ import sqlite3
 import tempfile
 import time
 from .git_store import git
+from .index_progress import wait_for_index
+from .projection_checkpoint import ProjectionCheckpoint
 from .graph_stage import records_for, record_schema
 from .vector_projection import chunk_schema
 from .vector_chunks import chunks_for
@@ -46,6 +48,10 @@ def canonical_record(record):
 class NativeProjection:
     def __init__(self, store, graph, tokenizer, formatter, cache):
         self.store, self.graph = store, graph
+        self.index_idle_seconds = 300
+        self.index_event = None
+        self.operation_root = None
+        self.resuming = False
         self.tokenizer, self.formatter, self.cache = tokenizer, formatter, Path(cache)
 
     def build(self, content):
@@ -61,40 +67,51 @@ class NativeProjection:
             chunks = chunks_for(records, path, self.tokenizer, self.formatter)
         initialize_cache(self.cache)
         g = self.graph
-        try:
-            g.call('GET', '/api/document/' + g.database + '?graph_type=schema&as_list=true')
-        except RuntimeError:
-            if not g.trace or g.trace[-1]['status'] != 404:
-                raise
-            g.call('POST', '/api/db/' + g.database, {'label': 'PoC9 reviewed atlas projections', 'schema': True})
-            g.call('POST', '/api/document/' + g.database + '?graph_type=schema&author=poc9&message=schema',
-                   [record_schema(embed=False), chunk_schema()])
-        # Full document replacement in the SAME versioned database; this is a
-        # bounded baseline, not a claim of optimal incremental update cost.
-        result = g.call('POST', '/api/document/' + g.database + '?full_replace=true&author=poc9&message=reviewed-content', records + chunks)
-        commit = result['headers']['terminusdb-data-version'].split(':')[-1]
+        checkpoint = None
+        if self.operation_root is not None:
+            manifest = snapshot['manifest']
+            checkpoint = ProjectionCheckpoint(self.operation_root, dict(
+                content=content, atlas=manifest.get('package_id'), endpoint=g.url,
+                database=g.database, profile=profile['profile_id'],
+                base=manifest.get('acceptance', {}).get('base_publication')), resuming=self.resuming)
+        resume = checkpoint is not None and checkpoint.target is not None
+        index_path = '/api/index/' + g.database
+        if resume:
+            commit = checkpoint.target
+            self._verify_graph(commit, records, chunks)
+        else:
+            commit = self._materialize(records, chunks, checkpoint)
         materialized = time.monotonic()
-        g.call('POST', '/api/index/' + g.database, {})
-        deadline = time.monotonic() + 60
-        while True:
-            index = g.call('GET', '/api/index/' + g.database)['body']
-            if index.get('last_indexed_commit') == commit:
-                break
-            if index.get('error') or time.monotonic() > deadline:
-                raise RuntimeError('exact index is not ready: ' + json.dumps(index))
-            time.sleep(.25)
+
+        def dispatch():
+            if checkpoint:
+                checkpoint.save('dispatching')
+            g.call('POST', index_path, {})
+            if checkpoint:
+                checkpoint.save('waiting')
+
+        def resume_dispatch(status):
+            if not isinstance(status, dict):
+                raise ValueError('cannot confirm index state')
+            current = (status.get('branch_processing') or {}).get('current_commit')
+            if current == commit:
+                return
+            if current or status.get('branch_head_commit') != commit or status.get('status') != 'not_found':
+                raise ValueError('unverified index dispatch state')
+            dispatch()
+
+        if not resume:
+            dispatch()
+        # A lost acknowledgement must never cause a second index request.
+        pending = resume and checkpoint.phase == 'materialized'
+        wait_for_index(lambda: g.call('GET', index_path)['body'],
+                       commit, idle_seconds=self.index_idle_seconds,
+                       maximum=checkpoint.maximum if checkpoint else None,
+                       save=checkpoint.advance if checkpoint else None,
+                       emit=self.index_event, clock=time,
+                       on_first_status=resume_dispatch if pending else None)
         indexed = time.monotonic()
-        actual = g.documents(commit)
-        actual_records = {d['key']: canonical_record(d) for d in actual if d['@type'] == 'Record'}
-        if actual_records != {d['key']: canonical_record(d) for d in records}:
-            raise ValueError('graph records do not match reviewed Git content')
-        actual_chunks = {d['key']: d for d in actual if d['@type'] == 'Chunk'}
-        if set(actual_chunks) != {d['key'] for d in chunks}:
-            raise ValueError('graph chunk membership mismatch')
-        for d in chunks:
-            saved = actual_chunks[d['key']]
-            if any(saved.get(k) != v for k,v in d.items() if k != 'record') or saved['record'].split('/data/')[-1] != d['record']:
-                raise ValueError('graph chunk contents mismatch')
+        self._verify_graph(commit, records, chunks)
         export = g.call('GET', '/api/plugin/search-embeddings/' + g.database + '/local/commit/' + commit + '?compress_ids=false')['body']
         if export.get('served_commit') != commit:
             raise ValueError('export served commit mismatch')
@@ -133,3 +150,38 @@ class NativeProjection:
                 'vector_export_scope': 'exact graph chunk membership',
                 'timing': {'materialize_seconds': materialized-started, 'index_seconds': indexed-materialized,
                            'verify_seconds': time.monotonic()-indexed}, 'update_mode': 'same-database-full-document-replacement'}
+
+    def _materialize(self, records, chunks, checkpoint):
+        g = self.graph
+        try:
+            g.call('GET', '/api/document/' + g.database + '?graph_type=schema&as_list=true')
+        except RuntimeError:
+            if not g.trace or g.trace[-1]['status'] != 404:
+                raise
+            g.call('POST', '/api/db/' + g.database, {'label': 'PoC9 reviewed atlas projections', 'schema': True})
+            g.call('POST', '/api/document/' + g.database + '?graph_type=schema&author=poc9&message=schema',
+                   [record_schema(embed=False), chunk_schema()])
+        # Full document replacement in the SAME versioned database; this is a
+        # bounded baseline, not a claim of optimal incremental update cost.
+        if checkpoint:
+            checkpoint.save('replacing')
+        result = g.call('POST', '/api/document/' + g.database + '?full_replace=true&author=poc9&message=reviewed-content', records + chunks)
+        commit = result['headers']['terminusdb-data-version'].split(':')[-1]
+        if checkpoint:
+            checkpoint.target = commit
+            checkpoint.save('materialized')
+        return commit
+
+    def _verify_graph(self, commit, records, chunks):
+        g = self.graph
+        actual = g.documents(commit)
+        actual_records = {d['key']: canonical_record(d) for d in actual if d['@type'] == 'Record'}
+        if actual_records != {d['key']: canonical_record(d) for d in records}:
+            raise ValueError('graph records do not match reviewed Git content')
+        actual_chunks = {d['key']: d for d in actual if d['@type'] == 'Chunk'}
+        if set(actual_chunks) != {d['key'] for d in chunks}:
+            raise ValueError('graph chunk membership mismatch')
+        for d in chunks:
+            saved = actual_chunks[d['key']]
+            if any(saved.get(k) != v for k,v in d.items() if k != 'record') or saved['record'].split('/data/')[-1] != d['record']:
+                raise ValueError('graph chunk contents mismatch')

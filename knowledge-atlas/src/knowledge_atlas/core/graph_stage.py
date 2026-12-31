@@ -311,10 +311,14 @@ class GraphStage:
                 raw=response.read().decode();headers={k.lower():v for k,v in response.headers.items()}
                 result={'status':response.status,'headers':headers,'body':decode_graph_json(raw)}
         except urllib.error.HTTPError as error:
+            if method == 'GET' and path.startswith('/api/index/'):
+                error.close()
+                raise RuntimeError('index status unavailable') from None
             result={'status':error.code,'error':error.read().decode()}
             self.trace.append({'method':method,'path':path,**result})
             raise RuntimeError(str(result)) from error
-        self.trace.append({'method':method,'path':path,**result})
+        if method != 'GET' or not path.startswith('/api/index/'):
+            self.trace.append({'method':method,'path':path,**result})
         return result
 
     def project(self,store,commit):

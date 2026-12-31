@@ -321,7 +321,7 @@ def test_c3_recorded_six_depot_omission_recovers_native_numeric_literal_rows():
         # In this replay no more specific type is proposed; raw rows must remain.
         if request['operation']=='proposal':return {'p':[],'existing':[]}
         assert request['operation']=='phrase',request['operation']
-        return {'b':[[i,'has_property','forward'] for i in range(6)]+[[6,'uses','forward']]}
+        return {'b':[[i,'has_property','forward'] for i in range(6)]+[[6,'positive:uses','forward']]}
     relations=resolve_relations(result,align)
     for row,i in zip(relations['relations'][:6],depots):
         assert (row['status'],row['type_id'],row['subject'],row['value'])==(
@@ -470,14 +470,15 @@ def test_exact_attribute_bearer_native_relation_and_empty_profile_no_cache():
                     'n': [], 't': []}
         assert request['operation'] == 'phrase'
         assert ALIGNMENT_GUIDANCE in request['messages'][0]['content']
-        return {'b': [[0, 'does_not_guarantee', 'forward']]}
+        return {'b': [[0, 'negative:guarantees', 'forward']]}
 
     with pytest.raises(ValueError, match='nonempty object'):
         profile_for_native({})
     extraction = extract_native(wiki, pages, provider, model_profile=PROFILE, max_workers=1)
     first = resolve_native_relations(extraction, provider, model_profile={})
     assert first['relations'][0]['subject'] == subject
-    assert first['relations'][0]['type_id'] == 'does_not_guarantee'
+    assert first['relations'][0]['type_id'] == 'guarantees'
+    assert first['relations'][0]['polarity'] == 'negative'
     assert first['relations'][0]['object'] == obj
     assert 'cache_contract' not in first['model_calls'][0]
     second = resolve_native_relations(extraction, provider, previous=first, model_profile={})
@@ -658,3 +659,21 @@ def test_reference_fallback_incomplete_cannot_receive_third_call_during_other_pa
     assert quality['retried_pages'] == [A]
     assert quality['incomplete_native_parse'][A]['skipped'] > 0
     assert quality['unrepresented_verbatim_claims'][B][0]['statement'] == additional
+
+
+@pytest.mark.skipif(not os.environ.get('POC9_EXTRACT_BIN'), reason='explicit pinned native Utopia parser required')
+@pytest.mark.parametrize('bad_reference', [True, False])
+def test_one_page_one_allowance(tmp_path, bad_reference):
+    from test_provider_recovery import Scripted, models
+    previous, old_pages = baseline()
+    wiki, pages = bundle([CORRECTED])
+    first = dict(answer(CORRECTED), s=[{'ref':999}]) if bad_reference else answer(OLD)
+    provider = Scripted(first, answer(CORRECTED))
+    result = extract_native(wiki, pages, models(tmp_path, provider), model_profile=PROFILE,
+                            previous=previous, previous_wiki=old_pages, max_workers=1)
+    assert {s['quote'] for s in result['statements']} == {CORRECTED, OTHER}
+    if bad_reference:
+        assert 'invalid whole-statement reference' in provider.calls[-1][0]['messages'][-1]['content']
+    ledger, = (tmp_path/'calls').glob('attempts/*/state.json')
+    state = json.loads(ledger.read_text())
+    assert state['attempts'] == 2 and state['corrections'] == 1

@@ -45,7 +45,7 @@ def native_graph(runtime_configuration, tmp_path, native_graph_session):
 
 
 @contextmanager
-def _native_graph(runtime_configuration, tmp_path, monkeypatch):
+def _native_graph(runtime_configuration, tmp_path, monkeypatch, delay_embeddings=False):
     """Launch only this test's pinned native processes; retain pytest artifacts."""
     import json
     import os
@@ -92,15 +92,40 @@ def _native_graph(runtime_configuration, tmp_path, monkeypatch):
     try:
         raw = launch('gemma', [python,str(package/'runtime/gemma-service.py')])
         wait(raw, f'http://127.0.0.1:{raw_port}/health')
-        bridge = launch('bridge',[python,str(package/'runtime/embedding-provider.py'),
+        bridge_command = [python, str(package/'runtime/embedding-provider.py')]
+        if delay_embeddings:
+            # Exercise the original bridge, changing only the latency of this test process.
+            bridge_command[1:1] = ['-c', """
+import runpy, sys, time
+from knowledge_atlas.core.embedding_provider import EmbeddingProvider
+original = EmbeddingProvider.embed
+def delayed(self, body):
+    inputs = body['input']
+    time.sleep(min(8, .45 * (len(inputs) if isinstance(inputs, list) else 1)))
+    return original(self, body)
+EmbeddingProvider.embed = delayed
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""]
+        bridge = launch('bridge',bridge_command + [
             '--profile',str(package/'runtime/embedding-profile.json'), '--cache',str(tmp_path/'service/vectors'),
             '--endpoint',f'http://127.0.0.1:{raw_port}', '--port',str(bridge_port)])
         wait(bridge, f'http://127.0.0.1:{bridge_port}/stats')
         initialized = launch('graph-init',base+['init'])
         assert initialized.wait(timeout=90)==0, (tmp_path/'graph-init.log').read_text()
-        server = launch('graph-serve',base+['serve'])
         graph = GraphStage(f'http://127.0.0.1:{graph_port}', 'admin/qualification')
-        wait(server, graph.url+'/api/v1/health')
+        def start_graph(name):
+            server = launch(name, base+['serve'])
+            wait(server, graph.url+'/api/v1/health')
+            # HTTP health precedes embedded VectorLink readiness on cold starts.
+            log = tmp_path/(name+'.log')
+            deadline = time.monotonic() + 90
+            while 'embedded engine initialized' not in log.read_text(errors='replace'):
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    pytest.fail(f'embedded VectorLink did not initialize, inspect {log.name}')
+                time.sleep(.2)
+            return server
+        server = start_graph('graph-serve')
         def switch_cache(cache):
             nonlocal bridge
             bridge.terminate();bridge.wait(timeout=10)
@@ -113,8 +138,7 @@ def _native_graph(runtime_configuration, tmp_path, monkeypatch):
             server.kill()
             server.wait(timeout=10)
             assert server.returncode == -9
-            server = launch('graph-restart-'+str(len(processes)),base+['serve'])
-            wait(server, graph.url+'/api/v1/health')
+            server = start_graph('graph-restart-'+str(len(processes)))
         yield {'runtime':runtime, 'graph':graph, 'atlas':tmp_path/'atlas',
                'cache':tmp_path/'service/vectors', 'crash_restart_graph':crash_restart_graph, 'switch_cache':switch_cache,
                'bridge':f'http://127.0.0.1:{bridge_port}', 'raw':f'http://127.0.0.1:{raw_port}'}

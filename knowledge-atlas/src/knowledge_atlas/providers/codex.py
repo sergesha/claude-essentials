@@ -1,5 +1,6 @@
 """Thin provider wrapper around the retained PoC9 Codex transports."""
 import asyncio
+import errno
 from dataclasses import asdict
 import hashlib
 import json
@@ -15,6 +16,12 @@ from .base import ProviderError
 from .config import prepare_request
 
 
+def _launch_error(error: OSError, message: str) -> ProviderError:
+    transient = error.errno in (errno.EAGAIN, errno.ENOMEM)
+    return ProviderError('provider_unavailable', message, delivery='unsent',
+                         transient=transient, systemic=not transient)
+
+
 class CodexProvider:
     def __init__(self, executable: str = 'codex'):
         self.executable = executable
@@ -25,7 +32,9 @@ class CodexProvider:
         adapter = _assets() / ('wiki-agent-codex.py' if stage == 'wiki' else 'relation-model-codex.py')
         try:
             version = subprocess.run([self.executable, '--version'], capture_output=True, text=True, check=True).stdout.strip()
-        except (OSError, subprocess.SubprocessError) as error:
+        except OSError as error:
+            raise _launch_error(error, 'Codex CLI is unavailable') from error
+        except subprocess.SubprocessError as error:
             raise ProviderError('provider_unavailable', 'Codex CLI is unavailable') from error
         adapter_bytes = adapter.read_bytes()
         if stage == 'wiki':
@@ -57,11 +66,23 @@ class CodexProvider:
         # Native credentials remain in the CLI's environment/configuration. Do not serialize it.
         try:
             with (evidence / 'stdout.txt').open('w') as output, (evidence / 'stderr.txt').open('w') as errors:
-                result = subprocess.run(command, input=json.dumps(prepared, ensure_ascii=False), text=True,
-                                        stdout=output, stderr=errors, env=environment)
+                try:
+                    process = subprocess.Popen(command, stdin=subprocess.PIPE, text=True,
+                                               stdout=output, stderr=errors, env=environment)
+                except OSError as error:
+                    raise _launch_error(error, 'Cannot launch Codex transport') from error
+                with process:
+                    try:
+                        process.communicate(json.dumps(prepared, ensure_ascii=False))
+                    except OSError as error:
+                        # The CLI may already have handed off work. Never infer non-delivery.
+                        transient = isinstance(error, TimeoutError) and stage != 'wiki'
+                        raise ProviderError('provider_failed', 'Codex delivery unknown',
+                                            transient=transient) from error
         except OSError as error:
-            raise ProviderError('provider_unavailable', 'Cannot start retained Codex transport') from error
-        if result.returncode:
+            raise ProviderError('provider_unavailable', 'Cannot start retained Codex transport',
+                                systemic=True) from error
+        if process.returncode:
             raise ProviderError('provider_failed', f'Codex transport failed; evidence: {evidence}')
         try:
             response = json.loads((evidence / 'stdout.txt').read_text())

@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
@@ -105,10 +106,13 @@ async def serve(workspace):
             by_name={t.name:t for t in (await native.list_tools()).tools}
             if not set(NATIVE_TOOLS)<=by_name.keys():
                 raise RuntimeError('qualified native Code Brain tools are absent')
+            numbered={'type':'boolean','description':'Prefix each source line with its 1-based L<number>: address for citations.'}
             tools=[by_name[name] for name in NATIVE_TOOLS]+[
-                mechanical('atlas_read_source','Read exact canonical UTF-8 text of a selected source path.',('path',)),
+                types.Tool(name='atlas_read_source',description='Read canonical UTF-8 text of a selected source path.',
+                    inputSchema={'type':'object','properties':{'path':{'type':'string'},'numbered':numbered},
+                                 'required':['path'],'additionalProperties':False}),
                 types.Tool(name='atlas_read_sources',description='Read a bounded batch of exact selected UTF-8 sources; no search or synthesis. The batch is all-or-error, with no truncation.',
-                    inputSchema={'type':'object','properties':{'paths':{'type':'array','items':{'type':'string'},'minItems':1,'maxItems':64,'uniqueItems':True},
+                    inputSchema={'type':'object','properties':{'numbered':numbered,'paths':{'type':'array','items':{'type':'string'},'minItems':1,'maxItems':64,'uniqueItems':True},
                                  'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':64}},
                                  'additionalProperties':False}),
                 mechanical('atlas_write_page','Write authored Markdown of the active native planned page job; no other file may be written.',('runId','jobId','content'))]
@@ -148,7 +152,7 @@ async def serve(workspace):
                                 batch=inventory[offset:offset+limit]
                                 paths=[item['producer_path'] for item in batch]
                             else:
-                                if name=='atlas_read_sources' and set(args)!={'paths'}:
+                                if name=='atlas_read_sources' and set(args)-{'numbered'}!={'paths'}:
                                     raise ValueError('choose an explicit path batch or offset/limit pagination')
                                 paths=[args['path']] if name=='atlas_read_source' else args['paths']
                             if (not isinstance(paths,list) or not 1<=len(paths)<=64 or any(not isinstance(path,str) or path not in allowed for path in paths)
@@ -157,10 +161,17 @@ async def serve(workspace):
                             result=[];size=0
                             for path in paths:
                                 raw=contained(root,source_path(path)).read_bytes()
-                                size+=len(raw)
+                                content=raw.decode('utf-8')
+                                if args.get('numbered'):
+                                    # Match RepositoryEvidenceResolver: only LF separates lines.
+                                    lines=re.finditer(r'[^\n]*\n|[^\n]+$',content)
+                                    content=''.join(f'L{i}: {line[0]}' for i,line in enumerate(lines,1))
+                                    size+=len(content.encode('utf-8'))
+                                else:
+                                    size+=len(raw)
                                 if name=='atlas_read_sources' and size>512*1024:
                                     raise ValueError('batch response too large; read fewer sources (no source was truncated)')
-                                result.append({'path':path,'content':raw.decode('utf-8')})
+                                result.append({'path':path,'content':content})
                             if pager:
                                 for row,item in zip(result,batch):
                                     row.update(source_id=item['source_id'],original_name=item.get('original_name'),changed=row['path'] in changed)

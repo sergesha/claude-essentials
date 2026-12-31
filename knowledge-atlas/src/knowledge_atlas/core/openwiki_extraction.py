@@ -50,6 +50,12 @@ def profile_for_native(profile):
             'openwiki_extraction_guidance_sha256':hashlib.sha256((GUIDANCE+'\n'+RETRY_GUIDANCE).encode()).hexdigest()}
 
 
+class PageError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def _normal(text):
     return re.sub(r'\s+',' ',text).strip()
 
@@ -109,6 +115,34 @@ def inspect_claim_coverage(wiki, pages, extraction):
 
 def extract_native(wiki,pages,model,*,previous=None,previous_wiki=None,model_profile=None,max_workers=2,retain=None):
     """One bounded targeted native re-extraction for concrete observed gaps."""
+    recovery = getattr(model, 'recovery', None)
+    if recovery is not None and pages:
+        from .extract_stage import extract_pages, combine_pages
+        by_name = {p['path']+p['filename']: p for p in wiki['pages']}
+        def one(name):
+            page = by_name[name]
+            claims = [c for c in wiki['openwiki']['resolved_claims'] if c['page'] == page['native_path']]
+            unit = {'pages':[page], 'openwiki':{'resolved_claims':claims}}
+            def save(key, value):
+                if retain:
+                    retain(key+'-'+hashlib.sha256(name.encode()).hexdigest()[:16], value)
+            return _extract_native(unit, {name:pages[name]}, model, previous=previous,
+                previous_wiki={name:previous_wiki[name]} if previous_wiki and name in previous_wiki else None,
+                model_profile=model_profile, max_workers=1, retain=save)
+        units = extract_pages(pages, one, max_workers, recovery, retain)
+        result = combine_pages([unit['model_calls'][0] for unit in units], model_profile is not None)
+        quality = inspect_claim_coverage(wiki, pages, result)
+        for key in ('retried_pages','reference_fallback_pages'):
+            quality[key] = sorted(name for unit in units for name in unit['native_claim_coverage'][key])
+        result['native_claim_coverage'] = quality
+        if retain:
+            retain('extraction-quality', quality)
+        return result
+    return _extract_native(wiki,pages,model,previous=previous,previous_wiki=previous_wiki,
+                           model_profile=model_profile,max_workers=max_workers,retain=retain)
+
+
+def _extract_native(wiki,pages,model,*,previous,previous_wiki,model_profile,max_workers,retain):
     profile=profile_for_native(model_profile)
     retry_details={}
     def guided(request, retry=False):
@@ -168,13 +202,13 @@ def extract_native(wiki,pages,model,*,previous=None,previous_wiki=None,model_pro
     if retain:retain('extraction-quality',quality)
     if quality['invalid_current_quotes']:
         if retain:retain('extraction-unadmitted',result)
-        raise ValueError('native extraction retained quotes outside selected current Wiki passage after targeted retry')
+        raise PageError('invalid_current_quotes', 'native extraction retained quotes outside selected current Wiki passage after targeted retry')
     if quality['invalid_native_statement_wire']:
         if retain:retain('extraction-unadmitted',result)
-        raise ValueError('native extraction violates object/value or entity declaration contract after targeted retry')
+        raise PageError('invalid_native_statement_wire', 'native extraction violates object/value or entity declaration contract after targeted retry')
     if quality['incomplete_native_parse']:
         if retain:retain('extraction-unadmitted',result)
-        raise ValueError('native extraction remained incomplete after targeted full retry')
+        raise PageError('incomplete_native_parse', 'native extraction remained incomplete after targeted full retry')
     # Visible untyped/omitted Claim diagnostics remain pending explicit review,
     # and affected pages cannot be treated as cache-qualified.
     return result
@@ -202,5 +236,6 @@ def resolve_native_relations(extraction, model=None, previous=None, *, model_pro
             actual['messages'][0]['content'] += '\n\nAtlas native alignment guidance:\n' + ALIGNMENT_GUIDANCE
         return model(actual)
 
+    guided.recovery = getattr(model, 'recovery', None)
     return resolve_relations(extraction, guided, previous, model_profile=profile,
                              candidate_selector=candidate_selector,ontology_language=ontology_language)

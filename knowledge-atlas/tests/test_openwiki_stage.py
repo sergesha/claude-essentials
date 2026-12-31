@@ -60,7 +60,10 @@ def test_native_initial_update_withdraw_noop(tmp_path):
                 if selected_paths:
                     batched=(await call('atlas_read_sources',paths=selected_paths))['sources']
                     assert [r['path'] for r in batched]==selected_paths
-                    first_batch=await call('atlas_read_sources',offset=0,limit=1)
+                    numbered={r['path']:r['content'] for r in
+                              (await call('atlas_read_sources',paths=selected_paths,numbered=True))['sources']}
+                    first_batch=await call('atlas_read_sources',offset=0,limit=1,numbered=True)
+                    assert first_batch['sources'][0]['content']==numbered[selected_paths[0]]
                     assert first_batch['total']==len(selected_paths)
                     assert first_batch['sources'][0]['path']==selected_paths[0]
                     assert first_batch['next_offset']==(1 if len(selected_paths)>1 else None)
@@ -68,7 +71,13 @@ def test_native_initial_update_withdraw_noop(tmp_path):
                 for source in req['sources']:
                     p=source['producer_path']
                     content=(await call('atlas_read_source',path=p))['content']
-                    rows.append({'statement':content.strip(),'evidence':[{'resource':'repo://'+p+'#L1'}]})
+                    assert content==values[source['source_id']]
+                    multi=content.startswith('Heading')
+                    display='L1: Heading\nL2: \nL3: Limit: 20 units.' if multi else 'L1: '+content
+                    assert (await call('atlas_read_source',path=p,numbered=True))['content']==display
+                    assert numbered[p]==display
+                    rows.append({'statement':content.strip().split('\n')[-1],
+                                 'evidence':[{'resource':'repo://'+p+('#L3' if multi else '#L1')}]})
                 if begin['phase']=='planning':
                     await bad('openwiki_submit_plan',runId=run,pages=[{'path':'/openwiki/../evil.md','title':'Evil','purpose':'invalid'}])
                     await call('openwiki_submit_plan',runId=run,pages=[{'path':'/openwiki/quickstart.md','title':'Inventory',
@@ -95,8 +104,8 @@ def test_native_initial_update_withdraw_noop(tmp_path):
                 assert (await call('openwiki_finish',runId=run))['status']=='complete'
         return {'status':'completed'}
     previous=None
-    for i,values in enumerate([{'a':'Inventory: 120 units.\n','b':'Limit: 20 units.\n'},
-                                {'a':'Inventory: 130 units.\n','b':'Limit: 20 units.\n'},
+    for i,values in enumerate([{'a':'Inventory: 120 units.\n','b':'Heading\n\nLimit: 20 units.'},
+                                {'a':'Inventory: 130 units.\n','b':'Heading\n\nLimit: 20 units.'},
                                 {'a':'Inventory: 130 units.\n'},
                                 {'a':'Inventory: 130 units.\n'}]):
         ss,records=source_set(values,str(i+1)*40)
@@ -106,6 +115,9 @@ def test_native_initial_update_withdraw_noop(tmp_path):
         assert len(bundle['pages'])==1
         if previous: assert bundle['pages'][0]['id']==previous['pages'][0]['id']
         assert len(bundle['openwiki']['resolved_claims'])==len(values)
+        if 'b' in values:
+            assert any(c['resolved_provenance'][0]['quote']=='Limit: 20 units.'
+                       for c in bundle['openwiki']['resolved_claims'])
         assert bundle['openwiki']['uncited_source_ids']==[]
         previous=bundle
     assert sum(1 for x in events if 'runId' in x)==3
@@ -139,7 +151,8 @@ def test_native_initial_update_withdraw_noop(tmp_path):
 
     # Host status alone is not proof of native completion.
     async def bogus(request):return {'status':'completed'}
-    fresh,rows=source_set({'c':'Parts: 30 units.\n'})
+    values={'c':'Parts: 30 units.\n'}
+    fresh,rows=source_set(values)
     with pytest.raises(ValueError,match='native finish not proven'):
         asyncio.run(OpenWikiStage(tmp_path/'bogus').run_agent(fresh,rows,bogus,recorded_at=WHEN))
 

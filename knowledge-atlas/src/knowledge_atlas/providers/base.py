@@ -5,7 +5,10 @@ from ..contracts import JsonObject, StageProfile
 
 
 class ProviderError(RuntimeError):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, delivery='unknown', transient=False, systemic=False):
+        self.delivery = delivery
+        self.transient = transient
+        self.systemic = systemic or code in ('unsupported_configuration', 'provider_identity_changed')
         self.code = code
         super().__init__(message)
 

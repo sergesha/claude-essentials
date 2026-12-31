@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from .contracts import ActionRequest, ActionResult, AtlasError
 from .atomic import write_private
+from .core.index_progress import IndexEvidence, valid_idle
 from .runtime import validate_runtime, RuntimeMismatch
 
 
@@ -67,6 +68,7 @@ def _native_store(service, request, payload):
             row = db.execute('SELECT * FROM operations WHERE operation_id=?', (payload['operation_id'],)).fetchone()
             if row is None or row['state'] != 'running' or row['evidence'] != payload['evidence'] or row['atlas_path'] != str(path):
                 raise AtlasError('atlas_conflict', 'native dispatch differs from its running operation', 409)
+            payload['registered_attempt'] = row['attempt']
             original = retained_request(row)
             if original.action == 'archive.restore':
                 # Rebuild precedes registration. The running restore owns its destination.
@@ -187,7 +189,13 @@ def execute_native(payload):
             raise AtlasError('invalid_request', 'reuse requires an explicit existing type_id')
     else:
         raise AtlasError('unsupported_action', request.action, 422)
-    models = ConfiguredModels(config=payload['configuration'].get('profiles'), evidence=evidence/'model-calls')
+    ingesting = request.action == 'sources.submit' or revision
+    recovery = payload['configuration'].get('provider_recovery', {})
+    if ingesting and not isinstance(recovery, dict):
+        raise AtlasError('unsupported_configuration', 'invalid provider recovery settings', 422)
+    models = ConfiguredModels(config=payload['configuration'].get('profiles'), evidence=evidence/'model-calls',
+                              recovery=recovery if ingesting else None, operation_id=payload.get('operation_id'),
+                              recovery_root=evidence.parent/'provider-attempts' if payload.get('operation_id') else None)
     if request.action == 'sources.submit' or revision:
         async def wiki_agent(wiki_request):
             return await models.wiki(wiki_request)
@@ -220,6 +228,8 @@ def projection_graph(configuration):
     graph = configuration.get('graph', {})
     if not isinstance(graph, dict) or not graph.get('url') or not graph.get('database'):
         raise AtlasError('runtime_unavailable', 'configure the prepared local graph runtime', 503)
+    if not valid_idle(graph.get('index_idle_seconds', 300)):
+        raise AtlasError('unsupported_configuration', 'invalid graph.index_idle_seconds', 422)
     url = urlsplit(graph['url'])
     if url.scheme != 'http' or url.hostname != '127.0.0.1' or url.username or url.password or url.query or url.fragment:
         raise AtlasError('unsupported_configuration', 'graph runtime must use local HTTP', 422)
@@ -278,6 +288,16 @@ def project_native(payload, store):
     formatter = assets/'chunking.py' if assets.exists() else runtime/'chunking.py'
     cache = Path(payload['vector_cache'])
     builder = NativeProjection(store, native, tokenizer, formatter, cache)
+    if not rebuilding and payload.get('operation_id') is not None:
+        # _native_store has matched this attempt path to the running registry row.
+        root = Path(payload['service_root']) / 'attempts' / payload['operation_id']
+        if root.resolve() != root or Path(payload['evidence']).parent != root:
+            raise AtlasError('unsafe_resume', 'invalid projection operation root', 409)
+        builder.operation_root = root
+        builder.resuming = payload['registered_attempt'] != 1
+    builder.index_idle_seconds = graph.get('index_idle_seconds', 300)
+    builder.index_event = IndexEvidence(Path(payload['evidence'])/'index-progress.json',
+                                        payload.get('operation_id'))
     try:
         if rebuilding:
             import sqlite3

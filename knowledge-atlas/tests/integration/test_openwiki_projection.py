@@ -323,7 +323,7 @@ def test_openwiki_native_governance_outcomes_and_feedback(runtime_configuration,
             assert all(row[0] in request['messages'][-1]['content'] for row in wires)
             return native_wire_answer(wires)
         assert request['operation']=='phrase',request['operation']
-        return {'b':[[0,'adopts','forward'],[1,'evaluates','forward'],[2,'evaluates','forward']]}
+        return {'b':[[0,'positive:adopts','forward'],[1,'positive:evaluates','forward'],[2,'positive:evaluates','forward']]}
 
     with native_graph_session(runtime_configuration,tmp_path) as native:
         store,identity,base=project(tmp_path)
@@ -493,3 +493,59 @@ def test_openwiki_native_governance_outcomes_and_feedback(runtime_configuration,
             'application_statuses':sorted(seen),'cases':trace,'retained_feedback':outcome,
             'historical_independent_support':['P-14','P-22'],'current_independent_support':['P-22'],
             'native_graph_receipts':[pubs.read(p) for p in (p0,p1,p2)]},indent=2))
+
+
+@pytest.mark.skipif(os.environ.get('ATLAS_SLOW_INDEX_TEST') != '1',
+                    reason='explicit isolated slow-index qualification only')
+def test_slow_index_resume(runtime_configuration, native_graph_session, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from acceptance_fixture import review_acceptance
+    package = Path(__file__).resolve().parents[2]
+    profile = json.loads((package/'runtime/embedding-profile.json').read_text())
+    store = GitStore(tmp_path/'atlas')
+    pages = [dict(id=str(i), path='', filename=f'note{i}', content=f'Synthetic evidence record {i}.')
+             for i in range(160)]
+    candidate = store.snapshot(dict(sources=[], pages=pages, references=[]),
+                               dict(entities=[], statements=[]), {}, recorded_at='2026-11-16T01:00:00Z')['commit']
+    pubs = Publications(store)
+    content = review_acceptance(pubs, candidate, dict(decision='accept', kind='synthetic',
+        actor='Fixture', reason='Slow index qualification', accepted_at='2026-11-16T02:00:00Z',
+        base_publication=None), profile)
+    root = tmp_path/'operation'
+    root.mkdir()
+    with native_graph_session(runtime_configuration, tmp_path, delay_embeddings=True) as native:
+        graph = native['graph']
+        writes = []
+        call = graph.call
+        def count(method, path, *args, **kwargs):
+            if method == 'POST' and ('full_replace' in path or path.startswith('/api/index/')):
+                writes.append(path)
+            return call(method, path, *args, **kwargs)
+        monkeypatch.setattr(graph, 'call', count)
+        def builder(resuming):
+            projection = NativeProjection(store, graph, native['runtime']/'model/tokenizer.json',
+                                          native['runtime']/'chunking.py', native['cache'])
+            projection.operation_root = root
+            projection.resuming = resuming
+            return projection
+        first = builder(False)
+        warnings = []
+        def interrupt(event):
+            if event['event'] == 'warning':
+                warnings.append(event)
+                print('watchdog', event, flush=True)
+            if warnings and event['event'] == 'sample' and event['maximum']:
+                print('interruption', event, flush=True)
+                raise InterruptedError('simulated worker interruption')
+        first.index_event = interrupt
+        try:
+            pubs.publish(content, first.build)
+        except InterruptedError as exc:
+            assert 'simulated worker' in str(exc)
+        else:
+            pytest.skip('no confirmed advance observed across 60 seconds')
+        assert len(warnings) == 1 and pubs.ready() is None
+        publication = pubs.publish(content, builder(True).build)
+        assert pubs.ready() == publication and pubs.read(publication)['graph_commit'] == warnings[0]['target']
+        assert len(writes) == 2
+        print('verified READY', publication, flush=True)

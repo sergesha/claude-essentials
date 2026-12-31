@@ -126,7 +126,8 @@ class AtlasReader:
                     pending.append(parent)
         return {rid for token, rid in roots if (token, rid) not in denied}
 
-    def search(self, query=None, *, mode='hybrid', count=10, eligible=None, purpose='research', normalized_filter=None):
+    def search(self, query=None, *, mode='hybrid', count=10, eligible=None, purpose='research', normalized_filter=None,
+               distinct_passages=False):
         from .typed_query import validate_normalized_filter, normalized_matches
         predicate=validate_normalized_filter(normalized_filter) if normalized_filter is not None else None
         ranked=isinstance(query,str) and bool(query.strip())
@@ -166,6 +167,7 @@ class AtlasReader:
             # complete prefilter and selected commit across offset pages;
             # repeated chunks must not consume the record-level result count.
             hits = [];seen = set();offset = 0
+            passages = set()
             while offset < len(chunks):
                 page_count = min(1000, len(chunks) - offset)
                 body = {'q': query, 'mode': mode, 'start': offset, 'count': page_count,
@@ -180,10 +182,20 @@ class AtlasReader:
                     if cid not in chunks:
                         raise ValueError('native search returned an ineligible chunk')
                     chunk = chunks[cid];rid = short_id(chunk['record'])
-                    if rid not in seen:
-                        hits.append({'record': self.records[rid], 'distance': hit.get('distance'),
-                                     'matched_span': {'start': chunk['start'], 'end': chunk['end']}})
-                        seen.add(rid)
+                    if rid in seen:
+                        continue
+                    seen.add(rid)
+                    record = self.records[rid]
+                    if distinct_passages and record['kind'] in ('statement', 'relation', 'attribute'):
+                        payload = json.loads(record['payload'])
+                        wiki_page, quote = payload.get('wiki_page'), payload.get('quote')
+                        if wiki_page and quote:
+                            key = (payload.get('package_id'), wiki_page, quote)
+                            if key in passages:
+                                continue
+                            passages.add(key)
+                    hits.append({'record': record, 'distance': hit.get('distance'),
+                                 'matched_span': {'start': chunk['start'], 'end': chunk['end']}})
                 if len(hits) >= count or len(page) < page_count:
                     break
                 offset += page_count

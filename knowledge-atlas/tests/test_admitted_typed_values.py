@@ -20,7 +20,7 @@ def fixture(raw='$5 billion', quote='Revenue was $5 billion (USD).', domains=())
                 'definition':'Total annual revenue in USD million','value':True,'datatype':'number',
                 'domains':list(domains),'ranges':[],'s':[0],'k':[],'q':[]}], 'existing':[]}
         return {'decision':'accept','uncertain':False,'reason':'Independent review of amount meaning',
-            'why_existing_insufficient':'Typed revenue amount versus generic property','declared_unit':'USD million'}
+            'sign_neutral':True,'why_existing_insufficient':'Typed revenue amount versus generic property','declared_unit':'USD million'}
     return extraction,model,traces
 
 
@@ -211,7 +211,7 @@ def test_typed_refinement_reuse_of_untyped_specific_type_preserves_generic_raw(h
                 'subject_role':'bearer','object_role':'raw text'}
     previous={'catalog':core_catalog()+[{**definition,'origin':'automatic','decision_id':'prior'}],
               'decisions':[{'id':'prior','proposal':definition,'review':{'decision':'accept','uncertain':False,
-                  'reason':'Reviewed raw semantics','why_existing_insufficient':'Raw specialization'}}]}
+                  'reason':'Reviewed raw semantics','sign_neutral':True,'why_existing_insufficient':'Raw specialization'}}]}
     count=0
     def model(request):
         nonlocal count
@@ -237,7 +237,7 @@ def test_two_native_existing_alternatives_preserve_first_qualified_binding():
     second=copy.deepcopy(first['catalog'][-1]);second['id']='quarterly_revenue';second['decision_id']='second';second['native_proposal']['key']='quarterly_revenue'
     proposal={k:v for k,v in second.items() if k not in ('origin','decision_id')}
     previous=copy.deepcopy(first);previous['catalog'].append(second);previous['decisions'].append({'id':'second','proposal':proposal,
-        'review':{'decision':'accept','uncertain':False,'reason':'Independent test definition','why_existing_insufficient':'Different type','declared_unit':'USD million'}})
+        'review':{'decision':'accept','uncertain':False,'reason':'Independent test definition','sign_neutral':True,'why_existing_insufficient':'Different type','declared_unit':'USD million'}})
     calls=[]
     def answer(req):
         if req['operation']=='proposal':return {'p':[],'existing':[{'key':'annual_revenue','dir':'forward','s':[0],'k':[]},{'key':'quarterly_revenue','dir':'forward','s':[0],'k':[]}]}

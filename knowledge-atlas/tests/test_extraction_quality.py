@@ -112,3 +112,11 @@ def test_openwiki_machine_stamps_do_not_change_extraction_passage():
     assert 'sources:' in normalized and 'title: A report' in normalized
     assert 'verified:' not in normalized and 'generated:' not in normalized
     assert openwiki_passage(raw.replace('openwiki/0.9.0','human reviewer'))!=normalized
+
+
+@pytest.mark.parametrize('bad', [{'skipped':1}, {'truncated':True}, {'malformed':1},
+                                 {'model_calls':[{'parsed':{'skipped':1}}]}])
+def test_partial_retained_extraction_is_rejected(bad):
+    from knowledge_atlas.core.extract_stage import validate_mandatory_extraction
+    with pytest.raises(ValueError, match='incomplete mandatory'):
+        validate_mandatory_extraction(dict(passage_version=1, statements=[], entities=[], **bad))

@@ -5,7 +5,7 @@ import time
 import threading
 from pathlib import Path
 from .wiki_stage import WikiStage, validate_source_records
-from .extract_stage import extract_wiki, validate_retained_extraction
+from .extract_stage import extract_wiki, validate_mandatory_extraction
 from .relations import resolve_relations
 from .git_store import git
 from .publication import Publications, commit_files
@@ -39,11 +39,12 @@ async def ingest(store, evidence, sources, *, recorded_at, model, agent=None,
         finally:
             with call_lock:
                 trace['elapsed_seconds']=time.monotonic()-begin;save('model-calls',calls)
+    tracked.recovery = getattr(model, 'recovery', None)
     save('model-calls',calls)
     try:
         previous=store.read(previous_commit) if previous_commit else None
         if resume_extraction is not None:
-            validate_retained_extraction(resume_extraction)
+            validate_mandatory_extraction(resume_extraction)
         binding=None;metadata=None
         if previous:
             pubs=Publications(store);ready=pubs.ready();manifest=previous['manifest']
@@ -108,6 +109,7 @@ async def ingest(store, evidence, sources, *, recorded_at, model, agent=None,
                 previous=previous.get('extraction') if previous else None,
                 previous_wiki=wiki_pages(previous['wiki']) if previous and 'wiki' in previous else None,
                 model_profile=extraction_profile,max_workers=extract_workers)
+        validate_mandatory_extraction(extraction)
         save('extraction',extraction);execution['stages']['extract_seconds']=time.monotonic()-begin
         begin=time.monotonic()
         if source_set is not None:
@@ -120,6 +122,12 @@ async def ingest(store, evidence, sources, *, recorded_at, model, agent=None,
         save('relations',relations);execution['stages']['relations_seconds']=time.monotonic()-begin
         errors=[c['error'] for c in relations['model_calls'] if c.get('error') and not c.get('optional_refinement')]
         if errors:raise RuntimeError('native relation transport failed: '+'; '.join(errors))
+        for call in relations['model_calls']:
+            if call.get('optional_refinement'):
+                continue
+            parsed = call.get('parsed', {})
+            if call.get('incomplete') or any(parsed.get(k) for k in ('malformed', 'skipped', 'truncated')):
+                raise RuntimeError('incomplete mandatory native relation output')
         begin=time.monotonic()
         if previous_commit:
             git(store.root,'checkout','--detach',previous_commit)

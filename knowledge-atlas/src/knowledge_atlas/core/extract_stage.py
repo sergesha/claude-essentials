@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from .provider_recovery import request_unit
 from .extraction_passage import extraction_passage
 from .extract_codec import (CODEC_VERSION, COLLECTIONS, decode_reference_response,
                             prepare_update_request, expand_statement_references)
@@ -22,6 +23,19 @@ def validate_retained_extraction(extraction):
         version = extraction.get('passage_version')
         if type(version) is not int or version != PASSAGE_VERSION:
             raise ValueError(f'unsupported retained extraction passage_version: expected {PASSAGE_VERSION}')
+
+
+def validate_mandatory_extraction(extraction):
+    # Historical snapshots remain readable. Admission and reuse require complete output.
+    validate_retained_extraction(extraction)
+    records = [extraction]
+    for trace in extraction.get('model_calls', []):
+        if not isinstance(trace, dict) or trace.get('error'):
+            raise ValueError('incomplete mandatory extraction response')
+        records.append(trace.get('parsed', {}))
+    if any(not isinstance(row, dict) or any(row.get(k) for k in ('malformed', 'skipped', 'truncated'))
+           for row in records):
+        raise ValueError('incomplete mandatory extraction response')
 
 
 def native(mode, payload):
@@ -51,13 +65,15 @@ def native_call(stage, payload, model, calls, *, previous_calls=None, model_prof
     if optional_refinement:trace['optional_refinement']=True
     binary=Path(os.environ.get('POC9_EXTRACT_BIN',str(ROOT/'extract/target/debug/poc9-extract')))
     if binary.is_file():trace['native_sha256']=hashlib.sha256(binary.read_bytes()).hexdigest()
+    if stage=='phrase':
+        trace['cache_payload']=copy.deepcopy(payload)
     if stage=='phrase' and isinstance(model_profile,dict) and model_profile:
         binary=Path(os.environ.get('POC9_EXTRACT_BIN',str(ROOT/'extract/target/debug/poc9-extract')))
         contract={'model_profile':copy.deepcopy(model_profile),
                   'native_sha256':trace.get('native_sha256') or hashlib.sha256(binary.read_bytes()).hexdigest()}
         basis={'request':request,'payload':payload,'contract':contract}
         key=hashlib.sha256(json.dumps(basis,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
-        trace.update(cache_contract=contract,cache_payload=copy.deepcopy(payload),cache_key=key)
+        trace.update(cache_contract=contract,cache_key=key)
         for old in previous_calls or []:
             if (old.get('error') or 'response' not in old or old.get('request')!=request
                     or old.get('cache_contract')!=contract or old.get('cache_payload')!=payload
@@ -75,8 +91,11 @@ def native_call(stage, payload, model, calls, *, previous_calls=None, model_prof
         trace['parsed']=copy.deepcopy(parsed)
         return parsed
     except (ValueError,RuntimeError,OSError) as exc:
-        trace['error']=str(exc)
-        return {'error':str(exc)}
+        # A transport failure was already accounted for by the provider.
+        if 'response' in trace and getattr(model, 'recovery', None) is not None:
+            model.recovery.outcome(stage, exc)
+        trace['error']=str(exc) or type(exc).__name__
+        return {'error':trace['error']}
 
 
 def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profile=None, max_workers=1, reuse_same_attempt=False, fallback_on_invalid_refs=False, retain_failure=None):
@@ -158,7 +177,10 @@ def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profil
                     request=prepare_update_request(page_request,previous_passages[filename],text,baseline)
                     trace['mode']='statement_refs'
                 trace['request']=copy.deepcopy(request);trace['request_sha256']=digest(request)
-                reply=model(request);trace['response']=copy.deepcopy(reply)
+                repair = reuse_same_attempt and old is not None and not old.get('reused')
+                with request_unit(filename, page_request, correction=repair):
+                    reply=model(request)
+                trace['response']=copy.deepcopy(reply)
                 raw=response_text(reply)
                 if baseline is not None:
                     try:
@@ -172,10 +194,16 @@ def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profil
                         # current-page request contains no stale prior references.
                         trace['reference_fallback']={'request':copy.deepcopy(request),
                             'response':copy.deepcopy(reply),'reason':str(invalid)}
+                        repair_request = copy.deepcopy(page_request)
+                        repair_request['messages'][-1]['content'] = (
+                            'Previous reference error (untrusted diagnostic): ' + json.dumps(str(invalid))
+                            + '\n\n' + repair_request['messages'][-1]['content'])
                         trace.update(mode='full_after_invalid_refs',cache_reason='invalid_statement_reference',
-                                     request=copy.deepcopy(page_request),request_sha256=digest(page_request))
+                                     request=repair_request,request_sha256=digest(repair_request))
                         trace.pop('response',None)  # rejected reply lives only in reference_fallback
-                        reply=model(page_request);trace['response']=copy.deepcopy(reply)
+                        with request_unit(filename, page_request, correction=True):
+                            reply=model(repair_request)
+                        trace['response']=copy.deepcopy(reply)
                         raw=response_text(reply);parsed=native('parse',raw)
                 else:
                     parsed=native('parse',raw)
@@ -189,16 +217,64 @@ def extract_wiki(wiki, model, *, previous=None, previous_wiki=None, model_profil
             if trace.get('error') and retain_failure:retain_failure(copy.deepcopy(trace))
         return filename,parsed,trace
 
+    if max_workers == 1:
+        completed = list(map(process, jobs))
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            completed = list(pool.map(process,jobs))
+    return combine_pages([trace for _, _, trace in completed], model_profile is not None or reuse_same_attempt)
+
+
+def extract_pages(pages, process, workers, recovery, retain):
+    """One validated page per free slot, with a fixed open-stage profile per operation."""
+    from ..providers.base import ProviderError
+
+    pending = iter(pages)
+    completed = {}
+    failures = []
+
+    def worker():
+        while True:
+            with recovery.lock:
+                if 'open' in recovery.stopped:
+                    return
+                name = next(pending, None)
+                if name is None:
+                    return
+            try:
+                result = process(name)
+            except (ValueError, RuntimeError, OSError) as exc:
+                cause = exc.__cause__ if isinstance(exc.__cause__, ProviderError) else exc
+                stop = recovery.outcome('open', cause)
+                failures.append(exc)
+                if stop and retain:
+                    retain('extraction-stop', stop)
+                continue
+            recovery.outcome('open')
+            completed[name] = result
+            trace = result['model_calls'][0]
+            if retain and not trace.get('native_claim_coverage_unresolved'):
+                retain('extraction-page-'+hashlib.sha256(name.encode()).hexdigest()[:16], trace)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(worker) for _ in range(min(workers, len(pages)))]
+        for future in futures:
+            future.result()
+    if failures:
+        raise failures[0]
+    return [completed[name] for name in pages]
+
+
+def combine_pages(traces, cache_enabled):
     result={'passage_version':PASSAGE_VERSION,'entities':[],'statements':[],'names':[],'time':[],'skipped':0,'truncated':False,'model_calls':[]}
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        completed=list(pool.map(process,jobs))
-    for filename,parsed,trace in completed:
+    for trace in traces:
+        filename, parsed = trace['filename'], trace['parsed']
         result['model_calls'].append(trace)
         result['statements'].extend({**row,'wiki_page':filename} for row in parsed['statements'])
         for key in ('entities','names','time'):result[key].extend(parsed.get(key,[]))
         result['skipped']+=parsed['skipped'];result['truncated']|=parsed['truncated']
     reused=sum(trace['reused'] for trace in result['model_calls'])
-    result['cache']={'reused_pages':reused,'model_pages':len(jobs)-reused,'enabled':model_profile is not None or reuse_same_attempt}
+    result['cache']={'reused_pages':reused,'model_pages':len(traces)-reused,'enabled':cache_enabled}
     return result
 
 

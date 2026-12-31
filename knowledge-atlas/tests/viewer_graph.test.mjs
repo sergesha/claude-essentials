@@ -35,3 +35,8 @@ test('only exact supplied Unicode codepoint spans become source highlights',()=>
  assert.equal(api.evidenceSpan(r,{record_id:'s',start:4,end:10,quote:'wrong'}),null);
  assert.equal(api.evidenceSpan(r,{record_id:'other',start:4,end:10,quote:'quoted'}),null);
 });
+
+test('denial stays visible when the subject is truncated on the graph',()=>{
+ const payload={subject:'A'.repeat(90),type_id:'uses',object:'B',polarity:'negative'};
+ assert.match(api.label({kind:'relation',payload}).slice(0,65),/NOT uses/);
+});
