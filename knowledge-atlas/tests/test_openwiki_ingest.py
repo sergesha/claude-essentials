@@ -148,7 +148,7 @@ class Fixture:
             assert all(quote not in current for quote in (A,CORRECTED,B,C) if quote not in self.current)
             return native_wire_answer([statement(quote) for quote in self.current])
         if request['operation']=='phrase':
-            return {'b':[[i, 'uses' if quote==B else 'describes' if quote==C else 'supports','forward'] for i,quote in enumerate(self.current)]}
+            return {'b':[[i, 'positive:'+('uses' if quote==B else 'describes' if quote==C else 'supports'),'forward'] for i,quote in enumerate(self.current)]}
         pytest.fail('unexpected extension/review operation: '+request['operation'])
 
 
@@ -501,7 +501,9 @@ for line in sys.stdin:
     service=ServiceContext(tmp_path/'service',configuration={'connector_routes':routes})
     provider_profiles=[]
     class ConfiguredFixture:
-        def __init__(self,*,config,evidence):
+        def __init__(self,*,config,evidence,recovery,operation_id,recovery_root):
+            from knowledge_atlas.core.provider_recovery import Recovery, Policy
+            self.recovery = Recovery(Policy.parse(recovery), recovery_root, operation_id)
             provider_profiles.append((copy.deepcopy(config),str(evidence)))
         def effective_profile(self,operation):
             return {'wiki':WIKI_PROFILE,'open':EXTRACT_PROFILE,'phrase':RELATION_PROFILE}[operation]
@@ -631,3 +633,26 @@ for line in sys.stdin:
         store.read(forged)
     assert Publications(store).ready()==publication
     assert store.read(accepted)==accepted_snapshot
+
+
+def test_mixed_malformed_phrase_cannot_create_candidate(tmp_path, monkeypatch):
+    store, project_id, base = project(tmp_path)
+    fixture = Fixture()
+    original = fixture.model
+    def malformed(request):
+        result = original(request)
+        if request['operation'] == 'phrase':
+            result['b'].append(['bad'])
+        return result
+    fixture.model = malformed
+    before = Publications(store).ready()
+    created = []
+    snapshot = store.snapshot
+    def record(*args, **kwargs):
+        created.append(True)
+        return snapshot(*args, **kwargs)
+    monkeypatch.setattr(store, 'snapshot', record)
+    with pytest.raises(RuntimeError, match='incomplete mandatory'):
+        compile_phase(tmp_path, 'mixed', store, project_id, base, fixture,
+                      [{'source_id':'b','name':'trial-b.md','content':B+'\n'}], [], [B], first=True)
+    assert not created and Publications(store).ready() == before

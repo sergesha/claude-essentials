@@ -2,13 +2,20 @@
 export function payload(record){
   try{return typeof record?.payload==='string'?JSON.parse(record.payload):(record?.payload||{});}catch{return {};}
 }
+export function relationLabel(type,polarity){
+  return polarity==='negative'?'NOT '+type:type;
+}
 export function label(record){
   const p=payload(record);
   if(p.projection_observations?.length){
     const names=[...new Set(p.projection_observations.map(o=>o.name).filter(Boolean))];
     if(names.length)return names.join(' / ').slice(0,90)+' · '+p.projection_observations.length+' observations';
   }
-  if(p.subject&&p.type_id)return [p.subject,p.type_id,p.object||p.phrase||p.value].filter(Boolean).join(' → ').slice(0,120);
+  if(p.subject&&p.type_id){
+    // Leave room for the sign even in the 65-character canvas label.
+    const subject=p.polarity==='negative'&&p.subject.length>36?p.subject.slice(0,35)+'…':p.subject;
+    return [subject,relationLabel(p.type_id,p.polarity),p.object||p.phrase||p.value].filter(Boolean).join(' → ').slice(0,120);
+  }
   return String(p.title||p.name||p.filename||record?.text||record?.['@id']||'Unknown record').replace(/\s+/g,' ').slice(0,120);
 }
 export function edgeKey(edge){return JSON.stringify([edge.representation,edge.id,edge.from,edge.to,edge.type]);}

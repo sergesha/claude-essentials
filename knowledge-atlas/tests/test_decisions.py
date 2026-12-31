@@ -572,3 +572,76 @@ def test_native_projection_uses_the_running_operations_own_registry(tmp_path, ca
     run_next(service)
     result = inspect_operation(service, op.operation_id)
     assert result.result.data['status'] == 'published', result
+
+
+@pytest.mark.parametrize('point', ['lost', 'waiting', 'materialized'])
+def test_registered_projection_resume(tmp_path, candidate, monkeypatch, point):
+    from dataclasses import asdict
+    from knowledge_atlas import native_pipeline as pipeline
+    from knowledge_atlas.core import graph_stage, native_projection as native
+    from knowledge_atlas.operations import register_atlas, submit, inspect_operation, resume
+    from knowledge_atlas.worker import run_next
+    from test_index_progress import Clock, Graph, status
+
+    store, oid = candidate
+    context = context_for(tmp_path, store, oid, 'accept')
+    service = replace(context.service, configuration={'graph': {'url': 'http://127.0.0.1:8123'}})
+    atlas_id = store.read(oid)['manifest']['package_id']
+    register_atlas(service, atlas_id, store.base)
+    graph = Graph(Clock())
+    graph.trace = []
+    def connect(url, database):
+        graph.url, graph.database = url, database
+        return graph
+    monkeypatch.setattr(graph_stage, 'GraphStage', connect)
+    monkeypatch.setattr(native, 'records_for', lambda *_: [])
+    monkeypatch.setattr(native, 'chunks_for', lambda *_: [])
+    original = graph.call
+    observations = iter([status('B', 0), status('B', 100), None])
+    def call(method, path, *args):
+        if method == 'GET' and path.startswith('/api/index/'):
+            value = next(observations)
+            if value is None:
+                raise RuntimeError('interrupted')
+            return {'body': value}
+        return original(method, path, *args)
+    graph.call = call
+    save = native.ProjectionCheckpoint.save
+    def interrupt(self, phase):
+        if phase == 'dispatching' and point == 'materialized':
+            raise RuntimeError('before dispatch')
+        save(self, phase)
+    monkeypatch.setattr(native.ProjectionCheckpoint, 'save', interrupt)
+    def in_process(ctx):
+        pipeline.claim_projection_database(ctx)
+        if ctx.evidence.name == '2':
+            raise RuntimeError('before loading checkpoint')
+        return pipeline.execute_native(dict(request=asdict(ctx.request), atlas_path=str(ctx.atlas_path),
+            evidence=str(ctx.evidence), configuration=ctx.configuration, operation_id=ctx.operation_id,
+            service_root=str(service.service_root), runtime_root=str(tmp_path),
+            vector_cache=str(service.service_root/'vectors')))
+    monkeypatch.setattr(pipeline, 'run_native', in_process)
+    op = submit(service, replace(context.request, atlas_id=atlas_id)).operation_id
+    run_next(service)
+    pending = inspect_operation(service, op).result.data
+    root = service.service_root/'attempts'/op/'projection'
+    checkpoint = root/'checkpoint.json'
+    assert checkpoint.exists(), pending
+    if point == 'lost':
+        checkpoint.unlink()
+        root.rmdir()
+    monkeypatch.setattr(native.ProjectionCheckpoint, 'save', save)
+    ready = {'branch_head_commit':'B', 'last_indexed_commit':'B'}
+    observations = iter([dict(branch_head_commit='B', status='not_found') if point == 'materialized'
+                         else status('B', 20), status('B', 80), ready])
+    for attempt in (2, 3):
+        resume(service, op, str(uuid.uuid4()))
+        run_next(service)
+        result = inspect_operation(service, op).result.data
+        assert result['decision_commit'] == pending['decision_commit']
+        assert result['accepted_content'] == pending['accepted_content']
+        expected = 'accepted_pending_publication' if attempt == 2 or point == 'lost' else 'published'
+        assert result['status'] == expected, result
+    assert len(graph.writes) == 2
+    if point == 'waiting':
+        assert json.loads(checkpoint.read_text())['state']['maximum'] == 100

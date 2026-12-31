@@ -272,7 +272,7 @@ class NativeSourceTests(unittest.TestCase):
             def __init__(self, **_): pass
             def __call__(self, request):
                 if request['operation'] != 'phrase': raise AssertionError(request['operation'])
-                return {'b':[[0,'outperforms','forward']]}
+                return {'b':[[0,'positive:outperforms','forward']]}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve(); evidence=root/'attempt'; evidence.mkdir()
             store = GitStore(root/'atlas')

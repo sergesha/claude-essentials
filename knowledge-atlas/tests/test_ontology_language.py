@@ -85,7 +85,7 @@ def test_native_phrase_cache_uses_language_identity():
     extraction={'statements':[{'subject':'Report','object':'Claim','phrase':'supports','quote':'Report supports Claim.','value':None,'qualifiers':{}}]}
     calls=[]
     def model(request):
-        calls.append(request);return {'b':[[0,'supports','forward']]}
+        calls.append(request);return {'b':[[0,'positive:supports','forward']]}
     profile={'provider':'controlled','model':'fixed'}
     base=resolve_relations(extraction,model=model,model_profile=profile,ontology_language='en')
     assert len(calls)==1

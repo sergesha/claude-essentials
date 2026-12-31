@@ -10,7 +10,7 @@ class NativeExtractTests(unittest.TestCase):
         return {'statements':[{'subject':'Claim','phrase':'is supported by','object':'Report','quote':'Claim is supported by Report if dry.','qualifiers':[['condition','dry']], 'when':'2025','ended':'2026','value':None}]}
 
     def test_native_reverse_binding_preserves_original_context(self):
-        result=resolve_relations(self.raw(), model=lambda r:{'b':[[0,'supports','reverse']]})
+        result=resolve_relations(self.raw(), model=lambda r:{'b':[[0,'positive:supports','reverse']]})
         row=result['relations'][0]
         self.assertEqual(row['status'],'resolved')
         self.assertEqual((row['subject'],row['object']),('Report','Claim'))
@@ -32,16 +32,19 @@ class NativeAdmissionTests(unittest.TestCase):
     def raw(self):
         return {'statements':[{'subject':'Archive','object':'Entry','phrase':'indexes','quote':'Archive indexes Entry.','qualifiers':{'condition':'after review'},'when':None,'ended':None,'value':None}]}
 
-    def model(self, action, reuse='describes'):
+    def model(self, action, reuse='describes', *, grouped=False):
         def answer(request):
             if request['operation']=='phrase':
                 # Only initial catalog includes same_as; later admission binds
                 # against the single admitted/recommended type, through Rust.
                 text=request['messages'][1]['content']
-                if '- same_as ' in text:return {'b':[[0,None,None]]}
-                return {'b':[[0,reuse if action=='reuse' else 'indexes','forward']]}
+                votes = [[0,None,None]] if 'positive:same_as ' in text else [
+                    [0, 'positive:'+(reuse if action=='reuse' else 'indexes'), 'forward']]
+                if grouped:
+                    votes.append([1,None,None])
+                return {'b':votes}
             if request['operation']=='proposal':return {'p':[{'kind':'property','key':'indexes','label':'indexes','definition':'Archive maintains a lookup index for entry; subject archive, object entry.','value':False,'domains':[],'ranges':[],'s':[0],'k':[],'q':[]}], 'existing':[]}
-            return {'decision':action,'uncertain':False,'reason':'Distinct lookup relation' if action=='accept' else 'Requires admission decision','type_id':reuse,'meaning_preserved':True,'why_existing_insufficient':'Maintaining lookup is distinct from describing content','question':'Does lookup imply description?'}
+            return {'decision':action,'sign_neutral':True,'uncertain':False,'reason':'Distinct lookup relation' if action=='accept' else 'Requires admission decision','type_id':reuse,'meaning_preserved':True,'why_existing_insufficient':'Maintaining lookup is distinct from describing content','question':'Does lookup imply description?'}
         return answer
 
     def test_automatic_admission_requires_native_mapping_for_new_participants(self):
@@ -93,7 +96,7 @@ class GroupedAdmissionTests(unittest.TestCase):
         import copy
         raw=NativeAdmissionTests().raw()
         raw['statements'].append({**copy.deepcopy(raw['statements'][0]),'subject':'Library','quote':'Library indexes Entry.'})
-        calls=[];base=NativeAdmissionTests().model(action)
+        calls=[];base=NativeAdmissionTests().model(action, grouped=True)
         def model(request):
             calls.append(request)
             answer=base(request)
@@ -125,14 +128,14 @@ class GroupedAdmissionTests(unittest.TestCase):
             with self.subTest(action=action):
                 result=human_decision(bundle,raw,decision,action=action,actor='Curator',reason='Type decision',type_id='describes')
                 self.assertEqual([r['status'] for r in result['relations']],['rejected']*2 if action=='reject' else ['unresolved']*2)
-        result=human_decision(bundle,raw,decision,action='accept',actor='Curator',reason='Distinct type',model=NativeAdmissionTests().model('accept'))
+        result=human_decision(bundle,raw,decision,action='accept',actor='Curator',reason='Distinct type',model=NativeAdmissionTests().model('accept', grouped=True))
         self.assertEqual([r['status'] for r in result['relations']],['resolved','unresolved'])
 
     def test_different_native_definitions_are_not_merged(self):
         import copy
         raw=NativeAdmissionTests().raw()
         raw['statements'].append({**copy.deepcopy(raw['statements'][0]),'quote':'A different context.'})
-        calls=[];base=NativeAdmissionTests().model('human')
+        calls=[];base=NativeAdmissionTests().model('human', grouped=True)
         def model(request):
             calls.append(request)
             answer=base(request)
@@ -227,7 +230,7 @@ class NativeMoodTests(unittest.TestCase):
         raw['statements'][0]['qualifiers']=[['mood','should'],['condition','dry']]
         calls=[]
         def model(request):
-            calls.append(request);return {'b':[[0,'supports','reverse']]}
+            calls.append(request);return {'b':[[0,'positive:supports','reverse']]}
         bundle=resolve_relations(raw,model=model)
         self.assertEqual(calls,[])
         self.assertEqual(bundle['relations'][0]['status'],'unresolved')
@@ -252,10 +255,113 @@ class NativeMoodTests(unittest.TestCase):
         def model(request):
             calls.append(request)
             self.assertNotIn('Item 0:',request['messages'][1]['content'])
-            return {'b':[[1,'supports','reverse']]}
+            return {'b':[[1,'positive:supports','reverse']]}
         bundle=resolve_relations(raw,model=model)
         self.assertEqual(len(calls),1)
         self.assertEqual([r['status'] for r in bundle['relations']],['unresolved','resolved'])
         invalid=copy.deepcopy(bundle)
         invalid['relations'][0].update(status='resolved',type_id='supports',polarity='positive',details={})
         with self.assertRaises(ValueError):validate_bundle(invalid,raw)
+
+
+@pytest.mark.parametrize('review, incomplete', [
+    ({}, True),
+    ({'decision':'accept', 'reason':'Distinct', 'uncertain':False}, True),
+    ({'decision':'reuse', 'reason':'Same', 'uncertain':False, 'meaning_preserved':True, 'type_id':'absent'}, True),
+    ({'decision':'reuse', 'reason':'Same', 'uncertain':False, 'type_id':'supports'}, True),
+    ({'decision':'reject', 'reason':' ', 'uncertain':False}, True),
+    ({'decision':'reject', 'reason':'Unsupported', 'uncertain':False}, False),
+    ({'decision':'human', 'reason':'Ambiguous', 'uncertain':True}, False),
+])
+def test_review_requires_explicit_decision(review, incomplete, tmp_path):
+    from knowledge_atlas.core.provider_recovery import Recovery, Policy
+    answers = iter([{'b':[[0,None,None]]},
+        {'p':[dict(kind='property', key='backs', label='backs', definition='One claim backs another.',
+                   value=False, domains=[], ranges=[], s=[0], k=[], q=[])], 'existing':[]}, review])
+    def model(_):
+        return next(answers)
+    model.recovery = Recovery(Policy(consecutive_failures=1), tmp_path, 'review')
+    result = resolve_relations(NativeExtractTests().raw(), model=model)
+    trace = result['model_calls'][-1]
+    assert trace['request']['operation'] == 'review_extension'
+    assert bool(trace.get('incomplete')) == incomplete
+    assert ('review_extension' in model.recovery.stopped) == incomplete
+
+
+def test_existing_proposal_key_must_be_offered(tmp_path):
+    from knowledge_atlas.core.provider_recovery import Recovery, Policy
+    answers = iter([{'b':[[0,None,None]]}, {'p':[], 'existing':[{'key':'absent','dir':'forward','s':[0],'k':[]}]}])
+    def model(_):
+        return next(answers)
+    model.recovery = Recovery(Policy(consecutive_failures=1), tmp_path, 'proposal')
+    result = resolve_relations(NativeExtractTests().raw(), model=model)
+    assert result['model_calls'][-1].get('incomplete')
+    assert 'proposal' in model.recovery.stopped
+
+
+@pytest.mark.parametrize('stage', ['phrase', 'proposal'])
+def test_unparseable_alignment_stops_affected_stage(stage, tmp_path, monkeypatch):
+    from knowledge_atlas.core import extract_stage
+    from knowledge_atlas.core.provider_recovery import Recovery, Policy
+    native = extract_stage.native
+    def parse(operation, payload):
+        if operation == stage + '_parse':
+            raise ValueError('bad native output')
+        return native(operation, payload)
+    monkeypatch.setattr(extract_stage, 'native', parse)
+    def model(request):
+        return {'b':[[0,None,None]]} if request['operation']=='phrase' else {'p':[], 'existing':[]}
+    model.recovery = Recovery(Policy(consecutive_failures=1), tmp_path, 'parse')
+    result = resolve_relations(NativeExtractTests().raw(), model=model)
+    assert result['model_calls'][-1]['error'] == 'bad native output'
+    assert model.recovery.stopped == {stage}
+
+@pytest.mark.parametrize('key,verdict', [('does_not_require', True), ('indexes', False), ('indexes', None)])
+def test_extension_requires_sign_neutral_meaning(key, verdict):
+    from knowledge_atlas.core.relations import human_decision
+    raw = NativeAdmissionTests().raw()
+    for action in ('accept','human'):
+        base = NativeAdmissionTests().model(action)
+        def model(request):
+            answer = base(request)
+            if request['operation']=='proposal':
+                answer['p'][0]['key'] = key
+                if verdict is not None:
+                    answer['p'][0]['definition'] = 'The archive does not index the entry.'
+            if request['operation']=='review_extension':
+                answer['sign_neutral'] = verdict
+            return answer
+        result = resolve_relations(raw, model=model)
+        assert not any(t['id']==key for t in result['catalog'])
+        assert result['relations'][0]['quote']=='Archive indexes Entry.'
+        if action=='human' and result['relations'][0]['status']=='needs_human':
+            def accept():
+                return human_decision(result,raw,result['decisions'][0]['id'],
+                                      action='accept', actor='Editor', reason='Checked definition')
+            if verdict is None:
+                assert accept()['decisions'][0]['human']['sign_neutral'] is True
+            else:
+                with pytest.raises(ValueError):
+                    accept()
+
+
+@pytest.mark.parametrize('action',['accept','human','reuse'])
+def test_local_negative_use_after_review(action):
+    from knowledge_atlas.core.relations import human_decision
+    raw=NativeAdmissionTests().raw()
+    raw['statements'][0].update(phrase='does not index',quote='Archive does not index Entry.')
+    base=NativeAdmissionTests().model(action)
+    key='describes' if action=='reuse' else 'indexes'
+    def model(request):
+        if request['operation']=='phrase':
+            if 'positive:same_as' in request['messages'][1]['content']:
+                return {'b':[[0,None,None]]}
+            return {'b':[[0,'negative:'+key,'forward']]}
+        return base(request)
+    result=resolve_relations(raw,model=model)
+    if action=='human':
+        result=human_decision(result,raw,result['decisions'][0]['id'],action='accept',
+                              actor='Editor',reason='Checked definition',model=model)
+    row,=result['relations']
+    assert (row.get('type_id'),row.get('polarity'))==(key,'negative')
+    assert [c['request']['operation'] for c in result['model_calls']]==['phrase','proposal','review_extension','phrase']

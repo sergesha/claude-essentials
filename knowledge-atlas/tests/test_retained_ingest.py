@@ -50,7 +50,11 @@ class EfficientIngestTests(unittest.TestCase):
         def model(open_reply):
             def answer(request):
                 if request['operation'] == 'open': return open_reply
-                if request['operation'] == 'phrase': return {'b': []}
+                if request['operation'] == 'phrase':
+                    # Explicitly abstain for each requested phrase in the codec fixture.
+                    rows = expanded['s'] if open_reply is reply else open_reply['s']
+                    return {'b': [[i, None, None] for i, row in enumerate(rows)
+                                  if 'mood' not in (row[5] or {})]}
                 if request['operation'] == 'proposal': return {'p': [], 'existing': []}
                 self.fail('Unexpected extension review')
             return answer
@@ -146,7 +150,7 @@ class ExactRelationIngestTests(unittest.TestCase):
             base = Path(tmp); store = GitStore(base/'store')
             first = asyncio.run(ingest(store, base/'first', [], recorded_at='2026-11-11T12:00:00Z',
                 resume_wiki=wiki, resume_extraction=raw, relation_model_profile=profile,
-                model=lambda r: {'b': [[0, 'supports', 'reverse'], [1, 'supports', 'reverse']]}))
+                model=lambda r: {'b': [[0, 'positive:supports', 'reverse'], [1, 'positive:supports', 'reverse']]}))
             selected = first['candidate']['commit']
             store.snapshot(wiki, {'entities': [], 'statements': []}, {}, recorded_at='2026-11-11T12:01:00Z')
             current = copy.deepcopy(raw)

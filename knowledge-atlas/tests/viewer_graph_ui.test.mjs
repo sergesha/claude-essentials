@@ -50,3 +50,20 @@ test('a detached result cannot send its old record ID through a new graph contex
  assert.equal(calls.length,1);
  assert.equal(g.model.publication,'next');
 });
+
+test('opposite relations have distinct edge and inspector labels',async()=>{
+ const {g,document}=setup(async()=>result('r2'));
+ const edges=['positive','negative'].map((polarity,i)=>({id:'r'+(i+1),from:'a',to:'b',
+   polarity,type:'uses',representation:'controlled_relation'}));
+ g.model.merge({publication_commit:'p',graph_commit:'g',records:[record('a'),record('b')],edges});
+ const labels=[];
+ g.cy={getElementById:()=>({length:1,position:()=>({x:0,y:0})}),batch:fn=>fn(),resize(){},edges:()=>({remove(){}}),
+   add:el=>labels.push(el.data.label)};
+ g.render();
+ assert.deepEqual(labels,['uses','NOT uses']);
+ assert.deepEqual(document.getElementById('graph-edges').children.map(x=>x.textContent),
+                  ['a → uses → b','a → NOT uses → b']);
+ g.cy=null;
+ await g.inspect('r2',edges[1]);
+ assert.ok(document.getElementById('graph-inspector').children.some(x=>x.tag==='h3'&&x.textContent==='NOT uses'));
+});

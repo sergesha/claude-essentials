@@ -1,5 +1,5 @@
 import cytoscape from './vendor/cytoscape.esm.min.mjs';
-import {GraphModel,label,payload,edgeKey,evidenceSpan} from './graph-model.mjs';
+import {GraphModel,label,relationLabel,payload,edgeKey,evidenceSpan} from './graph-model.mjs';
 
 /** Browser controller. All requests capture one publication and view generation. */
 export class GraphExplorer{
@@ -82,7 +82,7 @@ export class GraphExplorer{
           const position=initial&&r['@id']===this.seed?{x:0,y:0}:{x:origin.x+Math.cos(angle)*radius,y:origin.y+Math.sin(angle)*radius};
           this.cy.add({group:'nodes',data:{id:r['@id'],label:label(r).slice(0,65),kind:r.kind},position});});
         this.cy.edges().remove();
-        for(const e of edges)this.cy.add({group:'edges',data:{id:edgeKey(e),source:e.from,target:e.to,label:e.type,...(e.representation==='native_link'?{native:1}:{})}});
+        for(const e of edges)this.cy.add({group:'edges',data:{id:edgeKey(e),source:e.from,target:e.to,label:relationLabel(e.type,e.polarity),...(e.representation==='native_link'?{native:1}:{})}});
       });
       this.cy.resize();if(initial)this.cy.fit(undefined,50);
     }
@@ -90,7 +90,7 @@ export class GraphExplorer{
     this.message(`${this.model.truncated?'Partial neighborhood: a limit was reached. ':'Local neighborhoods only. '}Expand an object to explore further. Up to 40 records per request, 150 objects / 500 connections on screen. Missing links do not prove absence.`);
     this.$('graph-nodes').replaceChildren();this.$('graph-edges').replaceChildren();
     for(const r of records)this.$('graph-nodes').append(this.button((r.kind||'record')+' · '+label(r),()=>this.inspect(r['@id'])));
-    for(const e of edges){const text=label(this.model.records.get(e.from))+' → '+(e.representation==='native_link'?'reference / navigation':e.type)+' → '+label(this.model.records.get(e.to));this.$('graph-edges').append(this.button(text,()=>this.inspect(e.id,e)));}
+    for(const e of edges){const text=label(this.model.records.get(e.from))+' → '+(e.representation==='native_link'?'reference / navigation':relationLabel(e.type,e.polarity))+' → '+label(this.model.records.get(e.to));this.$('graph-edges').append(this.button(text,()=>this.inspect(e.id,e)));}
     if(!edges.length)this.$('graph-edges').append(this.node('p','No connections in this visible layer. Enable reference links or expand another object.','help-text'));
   }
   resize(){this.cy?.resize();}
@@ -105,7 +105,7 @@ export class GraphExplorer{
       const p=payload(record);box.replaceChildren();
       const native=edge?.representation==='native_link';
       box.append(this.node('span',edge?(native?'REFERENCE / NAVIGATION':'SEMANTIC RELATIONSHIP'):String(record.kind||'record').toUpperCase(),'eyebrow'));
-      box.append(this.node('h3',edge?(native?'Reference link':edge.type):label(record)));
+      box.append(this.node('h3',edge?(native?'Reference link':relationLabel(edge.type,edge.polarity)):label(record)));
       if(edge)box.append(this.node('p',label(this.model.records.get(edge.from))+' → '+label(this.model.records.get(edge.to)),'graph-direction'));
       box.append(this.node('p','Record status: '+(record.status||'unknown')+' · Acceptance: '+(data.acceptance_kind||'unknown')+'. Publication is not a truth guarantee.','help-text'));
       if(native)box.append(this.node('p','This stored link provides navigation. It does not by itself assert support, cause or another semantic relationship.','help-text'));

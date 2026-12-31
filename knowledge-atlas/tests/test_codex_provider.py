@@ -1,7 +1,7 @@
 """Provider routing preserves PoC9 stage guidance and independent reuse identity."""
 import copy
 import pytest
-from knowledge_atlas.providers.config import resolve_profile, default_profiles
+from knowledge_atlas.providers.config import resolve_profile, default_profiles, prepare_request
 from knowledge_atlas.providers.base import ProviderError
 
 
@@ -12,6 +12,25 @@ def test_stage_override_changes_only_selected_profile():
     assert resolve_profile(original, 'open') != resolve_profile(changed, 'open')
     for stage in ('wiki', 'phrase', 'proposal', 'review_extension', 'grounded_answer'):
         assert resolve_profile(original, stage) == resolve_profile(changed, stage)
+
+
+@pytest.mark.parametrize('stage', ['phrase', 'proposal', 'review_extension'])
+def test_default_alignment_guidance_reaches_provider(stage):
+    request = {'operation': stage}
+    if stage != 'review_extension':
+        request['messages'] = [{'role': 'system', 'content': 'Native instructions'}]
+    prepared = prepare_request(request, resolve_profile(default_profiles(), stage))
+    text = prepared['guidance'] if stage == 'review_extension' else prepared['messages'][0]['content']
+    assert 'sufficient conditions from prerequisites, partial support, permission, actual events' in text
+    if stage == 'phrase':
+        assert 'negative:' in text and 'positive:' in text
+        assert 'initial or repeated choice' in text
+        assert 'could hold while the original assertion is false' in text
+        assert 'A broader entailed property is allowed' not in text
+    else:
+        assert 'preserves the whole assertion with the same roles' in text
+        assert 'Do not add a type just for wording, negation, tense, modality or argument encoding' in text
+        assert 'Never infer a missing sign' in text
 
 
 def test_changed_guidance_invalidates_reuse():
