@@ -103,7 +103,7 @@ The result identifies an immutable `candidate` with `status: pending_review`, un
 
 Actor labels and local access credentials are not proof of a human decision. Deterministic fixture exercises are test evidence, not human acceptance. Knowledge review and publication are separate actions.
 
-Failures retain request, stage and model evidence. `runtime_unavailable` means the native runtime must be configured; incompatible runtime artifacts are explicit failures. Native subprocess stdout/stderr are retained under the attempt. No provider retry or fallback is implicit.
+Failures retain request, stage and model evidence. `runtime_unavailable` means the native runtime must be configured; incompatible runtime artifacts are explicit failures. Native subprocess stdout/stderr are retained under the attempt. A valid explicit Codex Wiki stop returns `wiki_blocked` with a safe reason if unresolved. A verified initial stop before planning allows one correction within the configured budget. Missing or invalid completion and uncertain delivery do not authorize a Wiki correction. Raw provider messages stay in local evidence.
 
 ## Published reads and application
 

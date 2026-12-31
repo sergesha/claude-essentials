@@ -260,6 +260,8 @@ def test_resumed_attempt_uses_frozen_index_limit(tmp_path):
     op = submit(service, request)
     with database(service) as db:
         db.execute("UPDATE operations SET state='interrupted' WHERE operation_id=?", (op.operation_id,))
+    # Exercise frozen configuration with a supported recovery handler.
+    service.recoveries['atlas.create'] = lambda _: None
     service.configuration['graph']['index_idle_seconds'] = 77
     attempt = resume(service, op.operation_id, str(uuid.uuid4()))
     config = json.loads((attempt.evidence / 'input.json').read_text())['configuration']

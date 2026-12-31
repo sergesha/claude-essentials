@@ -52,6 +52,19 @@ def _digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def read_attempt(path):
+    state = json.loads(path.read_text())
+    counts = [state[k] for k in ('attempts', 'transports', 'corrections')]
+    if (any(type(n) is not int or n < 0 for n in counts)
+            or state['attempts'] != 1 + state['transports'] + state['corrections']
+            or not isinstance(state['history'], list)
+            or len(state['history']) != state['attempts']
+            or state['history'][-1].get('outcome') != state['outcome']
+            or state['outcome'] not in ('response', 'retry')):
+        raise ValueError()
+    return state
+
+
 class Recovery:
     """One writer per operation. Hold the lock only while changing the ledger."""
 
@@ -94,23 +107,22 @@ class Recovery:
             yield self._attempt(path, state)
             transport = True
 
+    @staticmethod
+    def page_identity(filename, request):
+        return _digest([filename, request])
+
     def _reserve(self, path, stage, repair, transport):
         policy = self.policy
         if not path.parent.exists():
             path.parent.mkdir(parents=True, mode=0o700)
             state = dict(stage=stage, policy=asdict(policy), attempts=0,
                          transports=0, corrections=0, duplicate_cost_risk=False, history=[])
+            if stage == 'open' and _unit.get():
+                state['page'] = self.page_identity(*_unit.get()[:2])
         else:
             try:
-                state = json.loads(path.read_text())
-                counts = [state[k] for k in ('attempts', 'transports', 'corrections')]
-                if (state['stage'] != stage or state['policy'] != asdict(policy)
-                        or any(type(n) is not int or n < 0 for n in counts)
-                        or state['attempts'] != 1 + state['transports'] + state['corrections']
-                        or not isinstance(state['history'], list)
-                        or len(state['history']) != state['attempts']
-                        or state['history'][-1].get('outcome') != state['outcome']
-                        or state['outcome'] not in ('response', 'retry')):
+                state = read_attempt(path)
+                if state['stage'] != stage or state['policy'] != asdict(policy):
                     raise ValueError()
             except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
                 raise ProviderError('unsafe_replay', 'unverified or interrupted provider attempt') from exc

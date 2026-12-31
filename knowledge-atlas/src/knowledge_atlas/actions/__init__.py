@@ -13,4 +13,6 @@ def register_handlers(context):
 
 def register_recoveries(context):
     from .decisions import reconcile_decision
-    return {"candidate.decide": reconcile_decision, "candidate.revise": reconcile_decision, **context.recoveries}
+    from .sources import recover_sources
+    return {"candidate.decide": reconcile_decision, "candidate.revise": reconcile_decision,
+            "sources.submit": recover_sources, **context.recoveries}

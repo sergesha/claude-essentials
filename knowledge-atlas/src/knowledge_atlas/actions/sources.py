@@ -1,5 +1,6 @@
 """Public source descriptors adapt to the retained native Wiki file boundary."""
 import hashlib
+import json
 from pathlib import Path
 from ..contracts import AtlasError
 from ..core.wiki_stage import validate_source_records
@@ -53,9 +54,92 @@ def prepare_sources(items, remove_source_ids, previous_wiki, destination):
             'remove_sources':[previous[identity]['filename'] for identity in removals]}
 
 
+def _base(path):
+    from ..core.git_store import GitStore, git
+    from ..core.publication import Publications
+    store = GitStore(path)
+    return {'head':git(store.root, 'rev-parse', 'HEAD'), 'ready':Publications(store).ready()}
+
+
+def wiki_workspace(native):
+    correction = native/'corrected-workspace'
+    return correction if correction.exists() else native/'workspace'
+
+
+def source_recovery(request, path, prior):
+    """Only direct imports with a known failure boundary can be resumed."""
+    from ..core.provider_recovery import Recovery, read_attempt
+    refused = AtlasError('unsafe_resume', 'inspect the import evidence and submit a new reviewed request', 409)
+    if request.payload.get('captures') or not (prior/'error.json').is_file():
+        raise refused
+    try:
+        base = json.loads((prior/'import-base.json').read_text())
+        if base != _base(path) or base['ready'] != request.expected_publication:
+            raise refused
+        ledger = prior.parent/'provider-attempts'
+        if not (prior/'native-request.json').exists():
+            if not ledger.exists() and not (prior/'native').exists():
+                return 'restart'
+            raise refused
+        # A partial child result or unknown dispatch is never a checkpoint.
+        result = json.loads((prior/'native-result.json').read_text())
+        native = prior/'native'
+        execution = json.loads((native/'execution.json').read_text())
+        if (not result.get('code') or execution['status'] != 'failed'
+                or 'relations_seconds' in execution['stages']
+                or (native/'relations.json').exists() or (native/'candidate.json').exists()):
+            raise refused
+        wiki = json.loads((native/'wiki.json').read_text())
+        workspace = wiki_workspace(native)
+        receipt = json.loads((workspace/'native-completion.json').read_text())
+        if (wiki != json.loads((workspace/'stage-result.json').read_text())
+                or receipt != wiki['native_responses']['native_completion']
+                or receipt['tool'] != 'openwiki_finish' or receipt['result']['status'] != 'complete'):
+            raise refused
+        # Cache hits have no dispatch. Match each actual dispatch to its exact page request.
+        pages = {}
+        hashes = {}
+        for file in native.glob('extraction-page-*.json'):
+            raw = file.read_bytes()
+            hashes[file.name] = hashlib.sha256(raw).hexdigest()
+            trace = json.loads(raw)
+            pages[Recovery.page_identity(trace['filename'], trace['page_request'])] = trace['reused']
+        if hashes != execution.get('page_hashes', {}):
+            raise refused
+        authors = 0
+        for unit in ledger.iterdir():
+            state = read_attempt(unit/'state.json')
+            if (state['outcome'] != 'response' or state['delivery'] != 'received'
+                    or any((h['outcome'], h['delivery']) not in {('response','received'), ('retry','unsent')}
+                           for h in state['history'])):
+                raise refused
+            if state['stage'] == 'wiki':
+                authors += 1
+            elif state['stage'] == 'open':
+                pages.pop(state['page'])
+            else:
+                raise refused
+        if authors != 1 or not all(pages.values()):
+            raise refused
+        return 'continue'
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise refused from error
+
+
+def recover_sources(context):
+    # Repeat admission under the worker's Atlas lock.
+    source_recovery(context.request, context.atlas_path, context.previous_evidence)
+
+
 def submit_sources(context):
+    from ..atomic import write_private
     from ..native_pipeline import run_native
-    return run_native(context)
+    if context.operation_id is not None:
+        write_private(context.evidence/'import-base.json', json.dumps(_base(context.atlas_path)))
+    result = run_native(context)
+    if context.previous_evidence:
+        result.data['recovery'] = 'continue' if (context.previous_evidence/'native/wiki.json').is_file() else 'restart'
+    return result
 
 
 def decide_type(context):

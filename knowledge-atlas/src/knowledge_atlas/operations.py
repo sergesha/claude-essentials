@@ -489,10 +489,18 @@ def resume(context, operation_id, request_id):
             and json.loads(row['result']).get('data', {}).get('status') == 'accepted_pending_publication')
         if (row['state'] not in ('failed', 'interrupted') and not pending_publication) or is_locked(Path(row['evidence']) / 'worker.lock'):
             raise AtlasError('busy', 'resume requires an inactive failed, interrupted or publication-pending operation', 409)
-        if action == 'archive.restore' and register_recoveries(context).get(action) is None:
+        recovery = register_recoveries(context).get(action)
+        if action == 'archive.restore' and recovery is None:
             raise AtlasError('unsafe_resume', 'inspect the restore and submit a new request for an unused destination', 409)
         frozen = json.loads(row['configuration'])
         operation_project(context, request, Path(row['atlas_path']), frozen)
+        if recovery is None:
+            raise AtlasError('unsafe_resume', 'no recovery handler, inspect the operation and submit a new reviewed request', 409)
+        from .actions.sources import recover_sources, source_recovery
+        if recovery is recover_sources:
+            if not frozen.get('runtime'):
+                raise AtlasError('unsafe_resume', 'configure and prepare a runtime, then submit a new request', 409)
+            source_recovery(request, Path(row['atlas_path']), Path(row['evidence']))
         attempt = row['attempt'] + 1
         evidence = context.service_root / 'attempts' / operation_id / str(attempt)
         try:

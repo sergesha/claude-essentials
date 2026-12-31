@@ -70,6 +70,11 @@ def _native_store(service, request, payload):
                 raise AtlasError('atlas_conflict', 'native dispatch differs from its running operation', 409)
             payload['registered_attempt'] = row['attempt']
             original = retained_request(row)
+            if original.action == 'sources.submit' and row['previous_evidence']:
+                prior = Path(row['previous_evidence'])/'native'
+                if (prior/'wiki.json').is_file():
+                    from .actions.sources import wiki_workspace
+                    payload['resume_workspace'] = wiki_workspace(prior)
             if original.action == 'archive.restore':
                 # Rebuild precedes registration. The running restore owns its destination.
                 if (request.action != 'publication.rebuild' or atlas_path(service, original) != path
@@ -200,7 +205,8 @@ def execute_native(payload):
         async def wiki_agent(wiki_request):
             return await models.wiki(wiki_request)
         execution = asyncio.run(ingest(store, evidence/'native', list(prepared.source_records), recorded_at=recorded_at,
-            model=models, agent=wiki_agent, previous_commit=selected if request.expected_publication or revision or 'wiki' in previous else None,
+            model=models, agent=wiki_agent, resume_workspace=payload.get('resume_workspace'),
+            previous_commit=selected if request.expected_publication or revision or 'wiki' in previous else None,
             remove_sources=prepared.removed_sources, source_set=prepared.source_set,
             source_records=prepared.source_records,openwiki_root=openwiki_root,wiki_model_profile=models.effective_profile('wiki'),
             correction_instructions=data.get('instructions') if revision else None,model_profile=models.effective_profile('open'),

@@ -656,3 +656,134 @@ def test_mixed_malformed_phrase_cannot_create_candidate(tmp_path, monkeypatch):
         compile_phase(tmp_path, 'mixed', store, project_id, base, fixture,
                       [{'source_id':'b','name':'trial-b.md','content':B+'\n'}], [], [B], first=True)
     assert not created and Publications(store).ready() == before
+
+
+@pytest.mark.parametrize('stop, attempts', [('once', 2), ('twice', 2), ('page', 1), ('exhausted', 1)])
+def test_initial_wiki_stop(tmp_path, stop, attempts):
+    from knowledge_atlas.core.model_config import ConfiguredModels
+    from knowledge_atlas.providers.base import ProviderError
+    from test_provider_recovery import Scripted
+    store, aid, base = project(tmp_path)
+    items = [dict(source_id='a', name='report.md', content=A)]
+    prepared = assemble_sources(store.read(base), items, [], [], project_id=aid, selected=base,
+                                recorded_at=WHEN, evidence=tmp_path/'input')
+    fixture = Fixture()
+    fixture.current = [A]
+
+    class Author(Scripted):
+        async def wiki(self, request, profile, evidence):
+            self.calls.append(request)
+            if stop == 'once' and len(self.calls) == 2:
+                return await fixture.author(request)
+            async with stdio_client(StdioServerParameters(**request['mcp'])) as (read, write):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    result = await client.call_tool('openwiki_begin', dict(
+                        root=request['root'], mode=request['mode'], force=request['force']))
+                    assert not result.is_error
+            if stop == 'page':
+                (Path(request['root'])/'openwiki/draft.md').write_text('unfinished')
+            return {'status': 'blocked', 'summary': 'source_review_incomplete: private body', 'returncode': 0}
+
+        def structured(self, request, profile, evidence):
+            return fixture.model(request)
+
+    author = Author()
+    model = ConfiguredModels(providers={'codex':author}, evidence=tmp_path/'calls',
+                             operation_id='import', recovery={'max_attempts':1 if stop=='exhausted' else 4})
+    work = ingest(store, tmp_path/'native', list(prepared.source_records), recorded_at=WHEN,
+                  model=model, agent=model.wiki, source_set=prepared.source_set,
+                  source_records=prepared.source_records, wiki_model_profile=WIKI_PROFILE)
+    if stop == 'once':
+        assert asyncio.run(work)['status'] == 'completed'
+    else:
+        with pytest.raises(ProviderError) as err:
+            asyncio.run(work)
+        assert err.value.code == 'wiki_blocked'
+        assert 'private body' not in str(err.value)
+        assert 'incomplete source review' in str(err.value)
+        assert {'twice':'again', 'page':'unverified', 'exhausted':'budget'}[stop] in str(err.value)
+    assert len(author.calls) == attempts
+    assert Publications(store).ready() is None
+    if attempts == 2:
+        assert author.calls[1]['correction_instructions']
+        assert author.calls[0]['workspace'] != author.calls[1]['workspace']
+        assert len(list((tmp_path/'native').glob('*/agent-result.json'))) == 2
+
+
+def test_continue_after_wiki_reuses_validated_page(tmp_path, monkeypatch):
+    from knowledge_atlas import native_pipeline
+    from knowledge_atlas.contracts import AtlasError, RuntimeConfig
+    from knowledge_atlas.core import model_config, openwiki_extraction
+    from knowledge_atlas.operations import submit, inspect_operation, resume
+    from knowledge_atlas.worker import run_next
+    from test_provider_recovery import Scripted
+
+    store, aid, base = project(tmp_path)
+    service = ServiceContext(tmp_path/'service', runtime=RuntimeConfig(tmp_path/'runtime'))
+    fixture = Fixture()
+    fixture.current = [A]
+
+    class Local(Scripted):
+        async def wiki(self, request, profile, evidence):
+            return await fixture.author(request)
+
+        def structured(self, request, profile, evidence):
+            return fixture.model(request)
+
+    def transport(context):
+        payload = dict(request=asdict(context.request), atlas_path=str(store.base), evidence=str(context.evidence),
+                       configuration=context.configuration, service_root=str(service.service_root),
+                       runtime_root=str(service.runtime.runtime_root), operation_id=context.operation_id,
+                       vector_cache=str(service.service_root/'vectors'))
+        (context.evidence/'native-request.json').write_text(json.dumps(payload))
+        try:
+            return native_pipeline.execute_native(payload)
+        except RuntimeError:
+            (context.evidence/'native-result.json').write_text('{"code":"native_failed"}')
+            raise
+
+    def stop_before_alignment(*args, **kwargs):
+        raise RuntimeError('interrupted before alignment')
+
+    monkeypatch.setattr(native_pipeline, 'run_native', transport)
+    monkeypatch.setattr(model_config, 'provider_for', lambda _: Local())
+    with monkeypatch.context() as m:
+        m.setattr(openwiki_extraction, 'resolve_native_relations', stop_before_alignment)
+        req = ActionRequest('sources.submit', atlas_id=aid, request_id=str(uuid4()),
+            payload=dict(sources=[dict(source_id='a', name='report.md', content=A)], recorded_at=WHEN))
+        oid = submit(service, req).operation_id
+        run_next(service)
+    first = inspect_operation(service, oid)
+    assert first.state == 'failed' and 'interrupted before alignment' in (first.evidence/'traceback.txt').read_text()
+    native = first.evidence/'native'
+    page, = native.glob('extraction-page-*.json')
+    saved = page.read_text()
+    receipt = native/'workspace/native-completion.json'
+    for file, value in [(receipt, '{}'),
+                        (page, json.dumps({**json.loads(saved), 'native_response':'{}'})),
+                        (page, json.dumps({**json.loads(saved), 'filename':'other.md'})),
+                        (native/'relations.json', '{}')]:
+        original = file.read_text() if file.exists() else None
+        file.write_text(value)
+        with pytest.raises(AtlasError, match='unsafe_resume'):
+            resume(service, oid, str(uuid4()))
+        assert inspect_operation(service, oid) == first
+        if original is None:
+            file.unlink()
+        else:
+            file.write_text(original)
+    with monkeypatch.context() as m:
+        m.setattr(openwiki_extraction, 'resolve_native_relations', stop_before_alignment)
+        resume(service, oid, str(uuid4()))
+        run_next(service)
+    assert inspect_operation(service, oid).state == 'failed'
+    fixture.model_calls.clear()
+    resume(service, oid, str(uuid4()))
+    run_next(service)
+    done = inspect_operation(service, oid)
+    assert done.state == 'succeeded', done.error
+    assert done.result.data['recovery'] == 'continue'
+    assert [r['operation'] for r in fixture.model_calls] == ['phrase']
+    assert len(fixture.author_calls) == 1
+    assert Publications(store).ready() is None
