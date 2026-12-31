@@ -257,7 +257,17 @@ def _prepare_openwiki(root, pin, target, run, environment):
     pnpm_cli=pnpm/'package/bin/pnpm.mjs'
     (node.parent/'pnpm').symlink_to(os.path.relpath(pnpm_cli,node.parent))
     wiki=root/'openwiki'
-    _check_hash(wiki/'pnpm-lock.yaml',pin['lock_sha256'],'openwiki upstream lock')
+    lock = wiki / 'pnpm-lock.yaml'
+    _check_hash(lock, pin['upstream_lock_sha256'], 'openwiki upstream lock')
+    # OpenWiki 0.11.0 still resolves ws 8.23.0. Pin the fixed release for both
+    # consumers and all peer snapshots until the upstream lock includes it.
+    updated = (lock.read_bytes()
+               .replace(b'ws@8.23.0', b'ws@8.23.4')
+               .replace(b'ws: 8.23.0', b'ws: 8.23.4')
+               .replace(b'sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==',
+                        b'sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw=='))
+    lock.write_bytes(updated)
+    _check_hash(lock, pin['lock_sha256'], 'openwiki build lock')
     store=root/'openwiki-build-store'
     install=[node,pnpm_cli,'install','--frozen-lockfile','--ignore-scripts','--store-dir',store]
     run('openwiki',install,wiki)
