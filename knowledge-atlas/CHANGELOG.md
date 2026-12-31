@@ -6,6 +6,7 @@
 ### Bug Fixes
 
 * **knowledge-atlas:** recover verified source imports and distinguish Wiki author stops ([#218](https://github.com/sergesha/claude-essentials/issues/218)) ([92dae5e](https://github.com/sergesha/claude-essentials/commit/92dae5ecf828accd308677aff209b1946af15916))
+* **knowledge-atlas:** explain all 26 MCP tools, full source reads, evidence checks, candidate review and safe import recovery in the installed plugin
 
 ## [0.10.0](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.9.1...knowledge-atlas-v0.10.0) (2026-12-31)
 
