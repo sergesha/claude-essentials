@@ -116,8 +116,8 @@ def test_composed_pages_retain_distinct_canonical_ids(published,tmp_path):
         result=read_action(read_context(published,'wiki.read',{'page_id':page['id']},publication=selected))
         assert result.publication==selected and result.data['page']['id']==page['id']
 
-@pytest.mark.parametrize('missing', ['predecessor', 'decision'])
-def test_composed_publication_checks_only_the_selected_child_decision(published, tmp_path, missing):
+@pytest.mark.parametrize('scenario', ['missing-predecessor', 'missing-decision', 'other-decision'])
+def test_composed_publication_checks_only_the_selected_child_decision(published, tmp_path, scenario):
     from knowledge_atlas.core.decision_receipts import DECISIONS
     from knowledge_atlas.core.git_store import GitStore, git
     from knowledge_atlas.core.knowledge import propose_records
@@ -131,7 +131,7 @@ def test_composed_publication_checks_only_the_selected_child_decision(published,
     predecessor = publish(child, snapshot(child))
     origin = child_pubs.read(predecessor)['content_commit']
     updated = propose_records(child, origin, [], actor='Fixture', method='Explicit',
-                              reason='Publish a new child', recorded_at='2026-11-13T03:00:00Z',
+                              reason='Publish a new child', recorded_at='2026-11-13T01:00:00Z',
                               base_publication=predecessor)
     current = publish(child, updated)
     pin = selection(parent, child, current)
@@ -144,12 +144,18 @@ def test_composed_publication_checks_only_the_selected_child_decision(published,
     }, json.loads((_assets() / 'embedding-profile.json').read_text()))
     selected = pubs.publish(accepted, lambda oid: {**projection(oid), 'database': 'admin/fixture'})
     context = read_context(published, 'wiki.pages', {}, publication=selected)
-    if missing == 'predecessor':
+    if scenario == 'missing-predecessor':
         (child.root / '.git' / 'objects' / predecessor[:2] / predecessor[2:]).unlink()
         assert read_action(context).publication == selected
     else:
         review = json.loads(git(child.root, 'show', pin['commit'] + ':review.json'))
-        git(child.root, 'update-ref', '-d', DECISIONS + review['decision_id'])
+        chosen = DECISIONS + review['decision_id']
+        if scenario == 'missing-decision':
+            git(child.root, 'update-ref', '-d', chosen)
+        else:
+            previous_review = json.loads(git(child.root, 'show', origin + ':review.json'))
+            previous_decision = git(child.root, 'rev-parse', DECISIONS + previous_review['decision_id'])
+            git(child.root, 'update-ref', chosen, previous_decision)
         with pytest.raises(AtlasError, match='included publication lacks its matching acceptance decision'):
             read_action(context)
 

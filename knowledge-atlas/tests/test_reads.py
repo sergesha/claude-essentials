@@ -280,6 +280,37 @@ def test_prepare_legacy_reads_preserves_publication_id(published, monkeypatch):
     assert read_action(context).publication == legacy
 
 
+def test_publish_prepares_legacy_projection_overrides_before_ready_moves(published, monkeypatch):
+    from knowledge_atlas.actions.reads import selected_reader
+    from knowledge_atlas.core.git_store import git
+    from knowledge_atlas.core.publication import commit_files
+
+    store, original, content, *_ = published
+    pubs = Publications(store)
+    legacy = commit_files(store.root, content, {'publication.json': pubs.read(original)}, [content],
+                          '0.10.1 publication')
+    git(store.root, 'update-ref', pubs.ref, legacy, original)
+    set_rebuilt_database(store, legacy, 'admin/recovered')
+    candidate = propose_records(store, content, [], actor='Fixture', method='Explicit',
+                                reason='Publish after upgrade', recorded_at='2026-11-14T00:00:00Z',
+                                base_publication=legacy)
+    accepted = review_acceptance(pubs, candidate, {'decision': 'accept', 'actor': 'Fixture', 'kind': 'synthetic',
+        'reason': 'Publish after upgrade', 'accepted_at': '2026-11-14T01:00:00Z', 'base_publication': legacy},
+        json.loads((_assets() / 'embedding-profile.json').read_text()))
+    ready = pubs.publish(accepted, lambda oid: {**projection(oid), 'database': 'admin/current'})
+    read_text = Path.read_text
+
+    def observe(path, *args, **kwargs):
+        assert path.name != 'rebuilt-projections.json', 'a prepared reader opened the legacy projection inventory'
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', observe)
+    current = selected_reader(read_context(published, 'wiki.pages', {}))
+    historical = selected_reader(read_context(published, 'wiki.pages', {}, publication=legacy))
+    assert current.publication == ready and current.receipt['database'] == 'admin/current'
+    assert historical.publication == legacy and historical.receipt['database'] == 'admin/recovered'
+
+
 def test_archived_publication_rejects_mismatched_serving_receipt(published):
     from knowledge_atlas.core import serving
     from knowledge_atlas.core.archive import _verify_archived_publication

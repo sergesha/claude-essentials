@@ -378,6 +378,7 @@ class Publications:
             raise ValueError('publication requires its matching acceptance decision')
         capture = snapshot.get('source_capture')
         oid = check_admission(self.store, capture, previous)
+        serving.index_legacy_overrides(self.store)
         receipt = dict(build_projection(content))
         serving_chunks = receipt.pop('serving_chunks', None)
         if receipt.get('profile_id') != snapshot['manifest']['profile_id']:

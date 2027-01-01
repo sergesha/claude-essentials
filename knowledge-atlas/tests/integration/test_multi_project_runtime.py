@@ -134,7 +134,7 @@ def state(client, path, identity, graph_url):
             'documents_sha256': hashlib.sha256(json.dumps(documents, sort_keys=True).encode()).hexdigest()}
 
 
-async def mcp_projects(config_path, expected):
+async def mcp_projects(config_path, expected, retained=()):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
@@ -153,6 +153,7 @@ async def mcp_projects(config_path, expected):
                 assert not opened.is_error, opened.structured_content
                 assert opened.structured_content['data']['atlas_id'] == atlas_id
                 assert opened.structured_content['publication'] == publication
+            for atlas_id, publication in (*expected.items(), *retained):
                 pages = await session.call_tool('atlas_wiki_pages', {'atlas_id': atlas_id,
                     'publication': publication, 'payload': {}})
                 assert not pages.is_error, pages.structured_content
@@ -308,7 +309,12 @@ def test_production_two_projects_independent_and_restart(runtime_configuration, 
                 assert search(client, a, 'willow')['hits']
                 assert search(client, composite, 'juniper')['hits']
                 assert search(client, composite, 'willow')['hits'] == []
-                asyncio.run(mcp_projects(config_path, {a: a2, b: b0, composite: c1}))
+                b_store = GitStore(paths[1])
+                b_content = after[1]['content_commit']
+                b_module = b_store.read(b_content)['manifest']['modules']['sources']
+                b_archive = b_store.module_path(b_store.root, b_module)
+                b_archive.rename(b_archive.with_name(b_archive.name + '-offline'))
+                asyncio.run(mcp_projects(config_path, {a: a2, b: b0, composite: c1}, retained=[(a, a1)]))
             (tmp_path / 'multi-project.json').write_text(json.dumps({
                 'version': __version__, 'packaged_supervisor': packaged, 'projects': listed,
                 'initial': before, 'before_restart': before_restart, 'after_restart': after,

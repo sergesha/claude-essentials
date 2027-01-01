@@ -254,6 +254,87 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
 
 @pytest.mark.skipif(not (os.environ.get('KNOWLEDGE_ATLAS_OPENWIKI_ROOT') and os.environ.get('POC9_EXTRACT_BIN')),
                     reason='actual OpenWiki and Utopia runtimes required')
+def test_native_wiki_retains_material_decision_context_without_archives(native_graph, tmp_path, monkeypatch):
+    from dataclasses import replace
+    from knowledge_atlas.actions.reads import read_action
+    from knowledge_atlas.contracts import ActionContext, ActionRequest, ServiceContext
+    from knowledge_atlas.core import model_config
+    from knowledge_atlas.core.openwiki_extraction import extract_native
+    from knowledge_atlas.core.openwiki_stage import OpenWikiStage
+    from knowledge_atlas.runtime import _assets
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from acceptance_fixture import review_acceptance
+    from test_openwiki_ingest import Fixture, WHEN, native_wire_answer, project
+    from test_openwiki_stage import source_set
+
+    material = {
+        'fallback': 'Adopted: Cedar is available only if the primary trial fails.',
+        'exception': 'No fallback is permitted during a safety suspension.',
+        'proposal': 'Birch is a proposed alternative awaiting review.',
+        'pending': 'The handover condition remains unresolved.',
+    }
+    store, identity, base = project(tmp_path)
+    sources, rows = source_set({key: value + '\n' for key, value in material.items()}, commit=base)
+    sources = replace(sources, project_id=identity)
+    author = Fixture()
+    author.current = list(material.values())
+    wiki = asyncio.run(OpenWikiStage(tmp_path / 'wiki').run_agent(sources, rows, author.author, recorded_at=WHEN))
+    assert {row['text'] for row in wiki['openwiki']['resolved_claims']} == set(material.values())
+    pages = {row['path'] + row['filename']: row['content'] for row in wiki['pages']}
+    text, = pages.values()
+    assert all(value in text for value in material.values())
+
+    def extract(request):
+        assert all(value in request['messages'][-1]['content'] for value in material.values())
+        spans = [('Cedar', 'primary trial'), ('fallback', 'safety suspension'),
+                 ('Birch', 'proposed alternative'), ('handover condition', 'unresolved')]
+        return native_wire_answer([[quote, subject, 'describes', obj, None, None, None, None]
+                                   for quote, (subject, obj) in zip(material.values(), spans)])
+
+    extraction = extract_native(wiki, pages, extract, model_profile={'model': 'fixture'}, max_workers=1)
+    assert {row['quote'] for row in extraction['statements']} == set(material.values())
+    candidate = store.snapshot(wiki, extraction, {}, recorded_at=WHEN, source_set=sources)['commit']
+    pubs = Publications(store)
+    profile = json.loads((_assets() / 'embedding-profile.json').read_text())
+    content = review_acceptance(pubs, candidate, {'decision': 'accept', 'kind': 'synthetic', 'actor': 'Fixture',
+        'reason': 'Verify knowledge-only evidence with synthetic qualifiers', 'accepted_at': WHEN,
+        'base_publication': None}, profile)
+    runtime = native_graph['runtime']
+    graph = native_graph['graph']
+    builder = NativeProjection(store, graph, runtime / 'model/tokenizer.json', runtime / 'chunking.py',
+                               native_graph['cache'])
+    publication = pubs.publish(content, builder.build)
+    module = store.read(content)['manifest']['modules']['sources']
+    archive = store.module_path(store.root, module)
+    archive.rename(archive.with_name(archive.name + '-offline'))
+
+    def answer(request):
+        assert request['publication'] == publication
+        assert all(row['kind'] != 'source' for row in request['evidence'])
+        page = next(row for row in request['evidence'] if row['kind'] == 'wiki')
+        assert all(value in page['text'] for value in material.values())
+        return {'coverage': 'partial', 'answer': 'Cedar requires a failed trial and no suspension.',
+                'citations': [page['record_id']], 'unknowns': ['Approval expiration is unspecified.']}
+
+    monkeypatch.setattr(model_config, 'ConfiguredModels', lambda **kwargs: answer)
+    configuration = {'graph': {'url': graph.url}}
+    service = ServiceContext(tmp_path / 'service', configuration=configuration)
+    request = ActionRequest('question.ask', publication=publication, payload={
+        'question': 'Compare the fallback conditions and proposal. Is there an approval expiration?', 'count': 10,
+    })
+    result = read_action(ActionContext(service, request, store.base, service.service_root, configuration))
+    assert result.publication == publication
+    assert result.data['coverage'] == 'partial'
+    assert result.data['unknowns'] == ['Approval expiration is unspecified.']
+    page_id, = result.data['citations']
+    page = read_action(ActionContext(service, ActionRequest('wiki.read', publication=publication,
+        payload={'page_id': page_id}), store.base, service.service_root, configuration))
+    assert all(value in page.data['page']['content'] for value in material.values())
+
+
+@pytest.mark.skipif(not (os.environ.get('KNOWLEDGE_ATLAS_OPENWIKI_ROOT') and os.environ.get('POC9_EXTRACT_BIN')),
+                    reason='actual OpenWiki and Utopia runtimes required')
 def test_openwiki_native_governance_outcomes_and_feedback(runtime_configuration, native_graph_session, tmp_path, monkeypatch):
     """Exercise retained PoC9 application/feedback cases on new producer bytes.
 
