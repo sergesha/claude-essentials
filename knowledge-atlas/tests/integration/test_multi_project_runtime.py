@@ -153,14 +153,17 @@ async def mcp_projects(config_path, expected, retained=()):
                 assert not opened.is_error, opened.structured_content
                 assert opened.structured_content['data']['atlas_id'] == atlas_id
                 assert opened.structured_content['publication'] == publication
-            for atlas_id, publication in (*expected.items(), *retained):
+            selections = [(atlas_id, publication, {}) for atlas_id, publication in expected.items()]
+            selections.extend((atlas_id, publication, {'publication': publication})
+                              for atlas_id, publication in retained)
+            for atlas_id, publication, selector in selections:
                 pages = await session.call_tool('atlas_wiki_pages', {'atlas_id': atlas_id,
-                    'publication': publication, 'payload': {}})
+                    **selector, 'payload': {}})
                 assert not pages.is_error, pages.structured_content
                 assert pages.structured_content['publication'] == publication
                 page_id = pages.structured_content['data']['pages'][0]['id']
                 page = await session.call_tool('atlas_wiki_read', {'atlas_id': atlas_id,
-                    'publication': publication, 'payload': {'page_id': page_id}})
+                    **selector, 'payload': {'page_id': page_id}})
                 assert not page.is_error, page.structured_content
                 assert page.structured_content['publication'] == publication
                 assert page.structured_content['data']['page']['content']
