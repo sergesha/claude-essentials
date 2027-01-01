@@ -31,7 +31,8 @@ class AtlasReader:
         if publication is not None and as_known_at is not None:
             raise ValueError('choose publication or as_known_at, not both')
         self.store, self.pubs, self.policy = store, Publications(store), policy
-        self.ready_at_open = self.pubs.ready()
+        direct_pin = ordinary and publication is not None
+        self.ready_at_open = None if direct_pin else self.pubs.ready()
         self.publication = publication or self.ready_at_open
         if not self.publication:
             raise ValueError('no published slice')
@@ -46,6 +47,8 @@ class AtlasReader:
                                      for row in self.serving['grounds']}
             self._open_graph(url, receipt, verify_database)
             return
+        if direct_pin:
+            self.ready_at_open = self.pubs.ready()
         current = self.ready_at_open
         while current:
             if current in self.chain:

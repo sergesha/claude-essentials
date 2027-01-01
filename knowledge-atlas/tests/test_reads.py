@@ -209,6 +209,18 @@ def test_published_wiki_opens_without_packages_or_publication_history(
     assert result.data['matching_decision_receipt'] is True
 
 
+def test_exact_prepared_pin_opens_when_ready_object_is_unavailable(published, registered_history):
+    store, first, *_ = published
+    _, ready = registered_history
+    (store.root / '.git' / 'objects' / ready[:2] / ready[2:]).unlink()
+
+    pinned = read_action(read_context(published, 'wiki.pages', {}, publication=first))
+    assert pinned.publication == first
+    assert pinned.data['pages']
+    with pytest.raises(AtlasError, match='publication_unavailable'):
+        read_action(read_context(published, 'wiki.pages', {}))
+
+
 def test_prepared_wiki_graph_keeps_source_metadata_without_loading_archive(published, monkeypatch):
     _, publication, content, _, _, docs = published
     page = next(row for row in docs if row['kind'] == 'wiki' and
