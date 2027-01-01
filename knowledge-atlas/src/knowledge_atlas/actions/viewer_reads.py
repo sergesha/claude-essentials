@@ -24,10 +24,8 @@ def explore(context, reader):
                 sources.append({'id':rid,'name':p.get('name',p.get('filename',rid)),
                     'source_time':r.get('source_time'),'recorded_at':r.get('recorded_at'),
                     'valid_from':r.get('valid_from'),'valid_to':r.get('valid_to')})
-        recorded_at = (reader.recorded_at if reader.serving is not None
-                       else reader.store.read(reader.receipt['content_commit'])['manifest']['recorded_at'])
         data = {'pages':[{k:v for k,v in p.items() if k!='content'} for p in pages],
-            'sources':sources,'recorded_at':recorded_at,
+            'sources':sources,'recorded_at':reader.recorded_at,
             'accepted_at':reader.receipt['accepted_at'],'acceptance_kind':reader.receipt['acceptance_kind'],
             'acceptance_channel':reader.receipt['acceptance_channel'],
             'matching_decision_receipt':reader.matching_decision_receipt()}

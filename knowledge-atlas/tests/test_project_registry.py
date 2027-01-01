@@ -51,7 +51,11 @@ def test_open_uuid_never_falls_back_to_path(tmp_path):
         with pytest.raises(AtlasError) as failure:
             invoke(service, ActionRequest('atlas.open', atlas_id=selection, payload=payload))
         assert (failure.value.code, failure.value.status) == expected
-    assert invoke(service, ActionRequest('atlas.open', atlas_id=atlas_id))[1].data['atlas_id'] == atlas_id
+    status, opened = invoke(service, ActionRequest('atlas.open', atlas_id=atlas_id))
+    assert status == 200 and opened.data['atlas_id'] == atlas_id
+    assert opened.publication is None
+    with pytest.raises(AtlasError, match='no published slice'):
+        invoke(service, ActionRequest('wiki.pages', atlas_id=atlas_id))
 
 
 def test_repository_uuid_mismatch(tmp_path):

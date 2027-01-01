@@ -32,7 +32,8 @@ def projection(content):
     from knowledge_atlas.runtime import _assets
     profile=json.loads((_assets()/'embedding-profile.json').read_text())
     return {'content_commit':content,'graph_commit':'controlled-test-projection','search_checkpoint':'controlled-test-projection',
-            'ready':True,'profile_id':profile['profile_id'],'test_only':True}
+            'ready':True,'profile_id':profile['profile_id'],'test_only':True,
+            'projection_scope':'knowledge','serving_chunks':[]}
 
 
 def test_rejection_is_canonical_without_sqlite(tmp_path, candidate):

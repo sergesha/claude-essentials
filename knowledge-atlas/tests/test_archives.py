@@ -40,7 +40,8 @@ def portable(tmp_path,monkeypatch):
 
     def projection(content, owner=None):
         records = records_for((owner or store).read(content), content)
-        chunks = chunks_for(records, profile_path, tokenizer, formatter)
+        from knowledge_atlas.core.serving import chunk_manifest
+        chunks = chunks_for([row for row in records if row['kind'] != 'source'], profile_path, tokenizer, formatter)
         artifacts = {}
         for chunk in chunks:
             text = 'title: none | text: ' + chunk['text']
@@ -49,7 +50,8 @@ def portable(tmp_path,monkeypatch):
                                  'input':text,'input_sha256':digest,'raw768':[1.0]+[0.0]*767}
         return {'content_commit':content,'graph_commit':'controlled-'+content,'search_checkpoint':'controlled-'+content,
                 'database':'admin/fixture','ready':True,'profile_id':profile['profile_id'],
-                'record_count':len(records),'chunk_count':len(chunks),'vector_artifacts':artifacts}
+                'record_count':len(records),'chunk_count':len(chunks),'vector_artifacts':artifacts,
+                'projection_scope':'knowledge','serving_chunks':chunk_manifest(chunks)}
     from knowledge_atlas import runtime
     monkeypatch.setattr(runtime, '_assets', lambda:assets)
     monkeypatch.setattr(decisions,'_assets',lambda:assets)
@@ -82,7 +84,7 @@ def with_decisions(portable,tmp_path):
 def test_decision_roundtrip_without_service_db(portable,tmp_path):
     with_decisions(portable,tmp_path)
     path=tmp_path/'atlas.zip'; manifest=archive(portable,path)
-    assert manifest['format']==4
+    assert manifest['format']==5
     assert len(manifest['decisions']['entries'][manifest['root_package_id']])==4
     restored=restore_atlas(path,tmp_path/'restored')
     assert {item['receipt']['action'] for item in decision_inventory(restored)}=={'accept','reject','revise'}
@@ -154,7 +156,7 @@ def test_missing_decision_object_rejected(portable,tmp_path):
 
 
 @pytest.mark.parametrize('manifest', [
-    '{"format":3}', '{"format":5}', '{"format":4.0}', '{"format":"4"}', '{}',
+    '{"format":4}', '{"format":6}', '{"format":5.0}', '{"format":"5"}', '{}',
     '{"format":3,"format":4}',
 ])
 def test_reject_unsupported_format_before_restore(tmp_path, manifest):
@@ -166,14 +168,20 @@ def test_reject_unsupported_format_before_restore(tmp_path, manifest):
         package.writestr('archive.json', manifest)
     original = path.read_bytes()
     destination = tmp_path / 'unused' / 'atlas'
-    with pytest.raises(ValueError, match='unsupported archive format|duplicate'):
-        restore_atlas(path, destination)
+    unsupported_version = manifest in ('{"format":4}', '{"format":6}')
+    if unsupported_version:
+        with pytest.raises(AtlasError, match='unsupported_atlas_format'):
+            restore_atlas(path, destination)
+    else:
+        with pytest.raises(ValueError, match='invalid archive format|duplicate'):
+            restore_atlas(path, destination)
 
     service = ServiceContext(tmp_path / 'service')
     request = ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
                             payload={'archive': str(path), 'path': str(destination)})
-    with pytest.raises(AtlasError, match='invalid_archive'):
+    with pytest.raises(AtlasError) as caught:
         submit(service, request)
+    assert caught.value.code == ('unsupported_atlas_format' if unsupported_version else 'invalid_archive')
     with database(service) as db:
         assert db.execute('SELECT count(*) FROM operations').fetchone()[0] == 0
     assert not list((service.service_root / 'attempts').iterdir())
@@ -203,7 +211,6 @@ def test_restored_documents_replay_without_inference(portable,tmp_path):
 def test_rebuild_maps_oldest_first_without_changing_history(portable,tmp_path):
     from knowledge_atlas.core.archive import rebuild_projections
     from knowledge_atlas.core.reader import projection_receipt
-    from knowledge_atlas.core.serving import OVERRIDES
     with_decisions(portable,tmp_path)
     store=portable[0];pubs=Publications(store);ready=pubs.ready()
     previous=pubs.read(ready)['previous_publication']
@@ -213,22 +220,19 @@ def test_rebuild_maps_oldest_first_without_changing_history(portable,tmp_path):
             built.append(content)
             return {**portable[5](content),'graph_commit':'rebuilt-'+content,'search_checkpoint':'rebuilt-'+content}
     result=rebuild_projections(store,ControlledProjection())
-    mapping=json.loads((store.base/'rebuilt-projections.json').read_text())
+    generation = Path(result['binding_directory'])
+    rebuilt_ready = json.loads((generation / (ready + '.json')).read_text())['projection']
     assert built==[pubs.read(previous)['content_commit'],pubs.read(ready)['content_commit']]
     assert result['ready']==ready
-    assert mapping[ready]['graph_commit'].startswith('rebuilt-')
+    assert rebuilt_ready['graph_commit'].startswith('rebuilt-')
     assert pubs.ready()==ready
     assert pubs.read(ready)['graph_commit'].startswith('controlled-')
-    # Once installed, the selected binding is sufficient even with an invalid
-    # legacy inventory and an unrelated binding that cannot be decoded.
-    (store.base / 'rebuilt-projections.json').write_text('unavailable')
-    root = store.base / OVERRIDES
-    generation = root / (root / 'current').read_text().strip()
+    # The selected binding does not read other publications in the generation.
     (generation / (ready + '.json')).write_text('unavailable')
     original = pubs.read(previous)
-    assert projection_receipt(store, previous, original)['graph_commit'] == mapping[previous]['graph_commit']
     selected_file = generation / (previous + '.json')
     selected = json.loads(selected_file.read_text())
+    assert projection_receipt(store, previous, original)['graph_commit'] == selected['projection']['graph_commit']
     for field in ('package_id', 'publication'):
         selected_file.write_text(json.dumps({**selected, field: uuid.uuid4().hex}))
         with pytest.raises(ValueError, match='belongs to a different project or publication'):
@@ -402,7 +406,7 @@ def test_concurrent_restore_stages_outside_transaction(tmp_path, monkeypatch):
     source = tmp_path / 'exports' / 'fixture.zip'
     source.parent.mkdir()
     with zipfile.ZipFile(source, 'w') as package:
-        package.writestr('archive.json', '{"format":4}')
+        package.writestr('archive.json', '{"format":5}')
     service = ServiceContext(tmp_path / 'service')
     with operations.database(service):
         pass
@@ -437,7 +441,7 @@ def test_restore_staging_quota_and_terminal_cleanup(tmp_path, monkeypatch):
 
     path = tmp_path / 'incomplete.zip'
     with zipfile.ZipFile(path, 'w') as package:
-        package.writestr('archive.json', '{"format":4}')
+        package.writestr('archive.json', '{"format":5}')
     service = ServiceContext(tmp_path / 'service')
     requests = [ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
                               payload={'archive': str(path), 'path': str(tmp_path / str(i))})
@@ -471,7 +475,7 @@ def test_unsupported_restore_resume_preserves_input(tmp_path):
 
     path = tmp_path / 'fixture.zip'
     with zipfile.ZipFile(path, 'w') as package:
-        package.writestr('archive.json', '{"format":4}')
+        package.writestr('archive.json', '{"format":5}')
     service = ServiceContext(tmp_path / 'service')
     request = ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
                             payload={'archive': str(path), 'path': str(tmp_path / 'restored')})
@@ -502,7 +506,7 @@ def test_restore_reconciles_retained_inputs_on_start(tmp_path):
 
     path = tmp_path / 'fixture.zip'
     with zipfile.ZipFile(path, 'w') as package:
-        package.writestr('archive.json', '{"format":4}')
+        package.writestr('archive.json', '{"format":5}')
     service = ServiceContext(tmp_path / 'service')
     states = ('interrupted', 'succeeded', 'failed')
     inputs = []

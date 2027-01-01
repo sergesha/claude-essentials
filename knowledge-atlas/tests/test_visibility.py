@@ -1,6 +1,5 @@
 """Visibility follows dependencies once, including cycles and pinned provenance."""
 import json
-from types import SimpleNamespace
 import pytest
 from knowledge_atlas.core.reader import AtlasReader
 
@@ -8,7 +7,7 @@ from knowledge_atlas.core.reader import AtlasReader
 def reader(records, allowed=None):
     result = object.__new__(AtlasReader)
     result.policy = lambda: set(records) if allowed is None else allowed
-    result.receipt = {'content_commit': 'selected'}
+    result.serving = {'grounds': []}
     return result
 
 
@@ -35,25 +34,22 @@ def test_denial_propagates_through_cycle_and_shared_dependencies(denied):
     assert reader(records, allowed)._visible(records) == {'independent'}
 
 
-def test_provenance_uses_pinned_package_and_denies_unavailable_source(monkeypatch):
+def test_provenance_uses_pinned_package_and_denies_an_unavailable_ground():
     citation = {'source_commit': 'old', 'source_package_id': 'package', 'record_id': 'source'}
     records = {'Record/knowledge-one': {'git_commit': 'current', 'links': [],
                'payload': json.dumps({'provenance': [citation]})},
                'source': {'git_commit': 'current', 'links': []}}
     r = reader(records)
-    calls = []
-    def read_package(package, commit, *, atlas_commit):
-        calls.append((package, commit, atlas_commit))
-        return [{'@id': 'source', 'git_commit': 'old', 'links': ['missing']}]
-    r.store = SimpleNamespace(read_package=read_package)
-    monkeypatch.setattr('knowledge_atlas.core.reader.records_for', lambda source, commit, namespace: source)
+    proof = {'source': {'@id': 'source', 'links': []}}
+    r.serving['grounds'] = [{'package': 'other', 'commit': 'old', 'records': proof}]
     assert r._visible(records) == {'source'}
-    assert calls == [('package', 'old', 'selected')]
-    r.store.read_package = lambda *a, **kw: (_ for _ in ()).throw(OSError('unavailable'))
+    r.serving['grounds'][0]['package'] = 'package'
+    assert r._visible(records) == set(records)
+    proof['source']['links'] = ['unavailable']
     assert r._visible(records) == {'source'}
 
 
-def test_pinned_provenance_cycle_rechecks_policy_and_document_scope(monkeypatch):
+def test_pinned_provenance_cycle_rechecks_policy_and_document_scope():
     citation = {'source_commit': 'same', 'record_id': 'source'}
     records = {'Record/knowledge-one': {'git_commit': 'same', 'links': ['peer'],
                'payload': json.dumps({'provenance': [citation]})},
@@ -64,8 +60,8 @@ def test_pinned_provenance_cycle_rechecks_policy_and_document_scope(monkeypatch)
                   {'@id': 'historical-ground', 'git_commit': 'same', 'links': []}]
     allowed = set(records)
     r = reader(records, allowed)
-    r.store = SimpleNamespace(read=lambda commit: historical)
-    monkeypatch.setattr('knowledge_atlas.core.reader.records_for', lambda source, commit, namespace: source)
+    r.serving['grounds'] = [{'package': None, 'commit': 'same',
+                             'records': {item['@id']: item for item in historical}}]
     assert r._visible(records) == set(records)
     allowed.remove('historical-ground')
     assert r._visible(records) == {'source'}

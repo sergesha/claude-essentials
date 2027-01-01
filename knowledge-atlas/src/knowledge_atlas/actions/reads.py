@@ -28,16 +28,11 @@ def selected_reader(context):
         reader = AtlasReader(store, url, lambda: allowed, context.request.publication,
                              as_known_at=context.request.as_known_at, verify_database=verify_database,
                              ordinary=context.request.action not in ('history', 'diff'))
-        if reader.serving is not None:
-            allowed.update(reader.records)
-            allowed.update(reader.serving['historical_ids'])
-            return reader
-        # The local owner can read retained history. Eligibility below narrows
-        # retrieval, without erasing older provenance from the access policy.
-        for publication in reader.chain:
-            for record in reader._records(publication).values():
-                allowed.add(record['@id'])
-                allowed.update(record.get('links', []))
+        versions = reader.chain if context.request.action in ('history', 'diff') else (reader.publication,)
+        for publication in versions:
+            state = reader._state(publication)
+            allowed.update(state['records'])
+            allowed.update(state['historical_ids'])
         return reader
     except (ValueError, KeyError, OSError) as error:
         raise AtlasError('publication_unavailable', str(error), 503) from error

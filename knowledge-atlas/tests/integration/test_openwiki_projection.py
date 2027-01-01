@@ -108,14 +108,14 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
             actor='Deterministic technical reviewer',method='Explicit selected-source review',
             reason='Exercise separate evidence and application gates',recorded_at=WHEN,base_publication=base_pub)
 
-    def actual_publish(store,graph,runtime,cache,candidate,when,*,legacy=False):
+    def actual_publish(store,graph,runtime,cache,candidate,when):
         pubs=Publications(store);prior=pubs.ready()
         content=review_acceptance(pubs,candidate,{'decision':'accept','kind':'synthetic','actor':'Technical fixture',
             'reason':'Explicit technical acceptance only, not real-world quality review','accepted_at':when,
             'base_publication':prior},profile)
         assert pubs.ready()==prior
         projection=NativeProjection(store,graph,runtime/'model/tokenizer.json',runtime/'chunking.py',cache)
-        publication=pubs.publish(content,lambda oid: projection.build(oid, knowledge_only=not legacy))
+        publication=pubs.publish(content, projection.build)
         assert pubs.ready()==publication
         receipt=pubs.read(publication)
         assert receipt['content_commit']==content and receipt['ready'] is True
@@ -130,8 +130,7 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         expected={r['@id']:r for r in records_for(snapshot,content)}
         allowed.update(expected)
         reader=AtlasReader(store,url,lambda:allowed,publication=publication,ordinary=True)
-        knowledge_only = receipt.get('projection_scope') == 'knowledge'
-        expected_native = {rid: source_metadata(row) if knowledge_only and row['kind'] == 'source' else row
+        expected_native = {rid: source_metadata(row) if row['kind'] == 'source' else row
                            for rid, row in expected.items()}
         # Exact actual native commit, including metadata in every graph Record.
         actual={canonical_record(d)['@id']:canonical_record(d) for d in
@@ -168,11 +167,9 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
             ranked_chunks.update(reader.graph.trace[-1]['request_body']['doc_id'])
             evidence.append({'publication':publication,'mode':mode,'result':result,
                              'native_search_trace':reader.graph.trace[-1]})
-            if not knowledge_only:
-                archived = reader.search(query, mode=mode, count=1, eligible=[source_id])
-                assert archived['status'] == 'matches'
-                assert archived['graph_commit'] == reader.receipt['graph_commit']
-                assert archived['hits'][0]['record']['text'] == quote + '\n'
+            from knowledge_atlas.contracts import AtlasError
+            with pytest.raises(AtlasError, match='unsupported_operation'):
+                reader.search(query, mode=mode, count=1, eligible=[source_id])
         # Current policy still applies to historical material and its derived
         # page. Denying selected source proof cannot expose its dependent page.
         allowed.remove(source_id)
@@ -198,7 +195,7 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         assert s0['source_capture']['checkpoints']=={'native-git':initial_git}
         assert Publications(store).ready() is None
         p0,a0=actual_publish(store,graph,runtime,cache,governed_proposal(store,c0,A,None),
-                             '2026-12-10T12:01:00Z',legacy=True)
+                             '2026-12-10T12:01:00Z')
         first=exact_graph_read(store,graph.url,p0,A,raw)
         assert stats(native['bridge'])['inference_calls']>0
 
@@ -207,7 +204,7 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         assert Publications(store).ready()==p0
         # Unaccepted correction must not replace old searchable publication.
         pending_reader=AtlasReader(store,graph.url,lambda:allowed)
-        assert pending_reader.retrieve_evidence(first['source'])['record']['text']==A+'\n'
+        assert pending_reader.inspect_source(pending_reader.retrieve_evidence(first['source']))['record']['text']==A+'\n'
         p1,a1=actual_publish(store,graph,runtime,cache,governed_proposal(store,c1,CORRECTED,p0),'2026-12-10T12:02:00Z')
         corrected=exact_graph_read(store,graph.url,p1,CORRECTED,raw2)
         assert corrected['source']==first['source'] and corrected['page']==first['page']

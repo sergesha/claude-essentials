@@ -279,12 +279,15 @@ a global query. Distances are ranking values, not confidence or truth scores.
 `no_matches` is distinct from `projection_unavailable` (503); unavailable historical
 projections never fall back to current content.
 
-Ordinary search on prepared publications ranks distilled knowledge. Use
-`wiki.pages` to find source IDs and `evidence.read` to verify retained source text.
-An explicit source ID remains eligible for ranking against a retained 0.10.1
-index when its archived text is available. If the archive is unavailable, the
-result reports `source_archive: "unavailable"` and can still include requested
-knowledge matches. Questions use published Wiki and linked knowledge evidence.
+Search ranks published knowledge in FTS, vector and hybrid modes. When
+`eligible` contains both visible knowledge and visible sources, only the
+knowledge records are ranked. A selection containing visible sources and no
+visible knowledge returns `unsupported_operation` (422). A selection containing
+only hidden or unknown IDs returns `no_eligible_records`.
+
+Use `wiki.pages` to find source IDs and `evidence.read` to verify a retained
+original. Source verification reports `source_archive` as `available` or
+`unavailable`. Questions use published Wiki and linked knowledge evidence.
 
 Evidence reads require `record_id`. Optional `expand: true` selects native graph
 expansion with `depth` (0–10, default 1) and `limit` (1–1000, default 100). Results

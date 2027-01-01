@@ -95,7 +95,14 @@ def test_prepared_search_prefilters_ranked_chunks_without_loading_graph_document
         pytest.fail('ranked reads must not transfer the whole projection')
 
     reader.graph = SimpleNamespace(database='fixture', trace=[{}], documents=full_documents, call=search)
-    result = reader.search('condition', count=1)
+    reader._archive_sources = full_documents
+    reader.records['Record/source-b'] = {'@id': 'Record/source-b', 'kind': 'source', 'text': ''}
+    with pytest.raises(AtlasError) as caught:
+        reader.search('condition', eligible=['Record/source-a', 'Record/source-b'])
+    assert caught.value.code == 'unsupported_operation'
+    assert reader.search('condition', eligible=['Record/source-b', 'Record/unknown'])['status'] == 'no_eligible_records'
+
+    result = reader.search('condition', count=1, eligible=['Record/wiki-a', 'Record/source-a'])
     assert [row['record']['@id'] for row in result['hits']] == ['Record/wiki-a']
     assert result['hits'][0]['matched_span'] == {'start': 0, 'end': 19}
 
@@ -180,8 +187,9 @@ def registered_history(published):
 
 def set_rebuilt_database(store, publication, name):
     receipt = Publications(store).read(publication)
-    (store.base / 'rebuilt-projections.json').write_text(
-        json.dumps({publication: {**receipt, 'database': name}}))
+    from knowledge_atlas.core.serving import install_projection_overrides
+
+    install_projection_overrides(store, {publication: {**receipt, 'database': name}})
 
 
 @pytest.mark.parametrize('selector', ['ready', 'retained'])
@@ -268,59 +276,29 @@ def test_explicit_source_verification_reports_archive_availability(published, mo
     assert result.data['record']['text'] == ''
 
 
-def test_prepare_legacy_reads_preserves_publication_id(published, monkeypatch):
+def test_old_publication_is_rejected_without_changing_refs(published, monkeypatch):
     from knowledge_atlas.core.git_store import git
     from knowledge_atlas.core.publication import commit_files
 
     store, original, content, *_ = published
     pubs = Publications(store)
     receipt = pubs.read(original)
-    legacy = commit_files(store.root, content, {'publication.json': receipt}, [content], '0.10.1 publication')
-    git(store.root, 'update-ref', pubs.ref, legacy, original)
-    context = read_context(published, 'wiki.pages', {}, publication=legacy)
-    assert read_action(context).publication == legacy
-
-    assert pubs.prepare_legacy_reads() == {'publication': legacy, 'prepared': 1}
-    assert pubs.prepare_legacy_reads() == {'publication': legacy, 'prepared': 0}
-    assert pubs.ready() == legacy
-    assert pubs.read(legacy) == receipt
+    receipt.pop('projection_scope', None)
+    old = commit_files(store.root, content, {'publication.json': receipt}, [content], '0.10.1 publication')
+    git(store.root, 'update-ref', pubs.ref, old, original)
+    refs = git(store.root, 'show-ref')
 
     def unavailable(*_args, **_kwargs):
-        pytest.fail('prepared legacy reads must not load full packages')
+        pytest.fail('unsupported publication must be rejected before reading packages or building')
 
     monkeypatch.setattr(GitStore, 'read', unavailable)
-    assert read_action(context).publication == legacy
-
-
-def test_publish_prepares_legacy_projection_overrides_before_ready_moves(published, monkeypatch):
-    from knowledge_atlas.actions.reads import selected_reader
-    from knowledge_atlas.core.git_store import git
-    from knowledge_atlas.core.publication import commit_files
-
-    store, original, content, *_ = published
-    pubs = Publications(store)
-    legacy = commit_files(store.root, content, {'publication.json': pubs.read(original)}, [content],
-                          '0.10.1 publication')
-    git(store.root, 'update-ref', pubs.ref, legacy, original)
-    set_rebuilt_database(store, legacy, 'admin/recovered')
-    candidate = propose_records(store, content, [], actor='Fixture', method='Explicit',
-                                reason='Publish after upgrade', recorded_at='2026-11-14T00:00:00Z',
-                                base_publication=legacy)
-    accepted = review_acceptance(pubs, candidate, {'decision': 'accept', 'actor': 'Fixture', 'kind': 'synthetic',
-        'reason': 'Publish after upgrade', 'accepted_at': '2026-11-14T01:00:00Z', 'base_publication': legacy},
-        json.loads((_assets() / 'embedding-profile.json').read_text()))
-    ready = pubs.publish(accepted, lambda oid: {**projection(oid), 'database': 'admin/current'})
-    read_text = Path.read_text
-
-    def observe(path, *args, **kwargs):
-        assert path.name != 'rebuilt-projections.json', 'a prepared reader opened the legacy projection inventory'
-        return read_text(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, 'read_text', observe)
-    current = selected_reader(read_context(published, 'wiki.pages', {}))
-    historical = selected_reader(read_context(published, 'wiki.pages', {}, publication=legacy))
-    assert current.publication == ready and current.receipt['database'] == 'admin/current'
-    assert historical.publication == legacy and historical.receipt['database'] == 'admin/recovered'
+    for pin in (None, old):
+        with pytest.raises(AtlasError) as caught:
+            read_action(read_context(published, 'wiki.pages', {}, publication=pin))
+        assert caught.value.code == 'unsupported_atlas_format'
+    with pytest.raises(AtlasError, match='unsupported_atlas_format'):
+        pubs.publish(content, unavailable)
+    assert git(store.root, 'show-ref') == refs
 
 
 def test_archived_publication_rejects_mismatched_serving_receipt(published):

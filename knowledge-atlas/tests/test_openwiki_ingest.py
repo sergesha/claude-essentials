@@ -225,7 +225,9 @@ class ArchiveFixture:
         records=records_for(store.read(content),content)
         with self.monkeypatch.context() as patch:
             patch.setattr(runtime,'_assets',lambda:self.assets)
-            chunks=chunks_for(records,self.profile_path,self.tokenizer,self.formatter)
+            chunks=chunks_for([row for row in records if row['kind'] != 'source'],
+                              self.profile_path,self.tokenizer,self.formatter)
+        from knowledge_atlas.core.serving import chunk_manifest
         artifacts={}
         for chunk in chunks:
             text='title: none | text: '+chunk['text']
@@ -234,7 +236,8 @@ class ArchiveFixture:
                 'role':'document','input':text,'input_sha256':digest,'raw768':[1.0]+[0.0]*767}
         return {'content_commit':content,'graph_commit':'fixture-'+content,'search_checkpoint':'fixture-'+content,
             'database':'fixture','ready':True,'test_only':True,'profile_id':self.profile['profile_id'],
-            'record_count':len(records),'chunk_count':len(chunks),'vector_artifacts':artifacts}
+            'record_count':len(records),'chunk_count':len(chunks),'vector_artifacts':artifacts,
+            'projection_scope':'knowledge','serving_chunks':chunk_manifest(chunks)}
 
     def export_restore(self,store,tmp_path):
         from knowledge_atlas import runtime

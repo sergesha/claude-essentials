@@ -55,7 +55,7 @@ class NativeProjection:
         self.resuming = False
         self.tokenizer, self.formatter, self.cache = tokenizer, formatter, Path(cache)
 
-    def build(self, content, *, knowledge_only=True):
+    def build(self, content):
         started = time.monotonic()
         snapshot = self.store.read(content)
         if snapshot['manifest']['status'] != 'accepted':
@@ -68,13 +68,10 @@ class NativeProjection:
             checkpoint = ProjectionCheckpoint(self.operation_root, dict(
                 content=content, atlas=manifest.get('package_id'), endpoint=g.url,
                 database=g.database, profile=profile['profile_id'],
-                base=manifest.get('acceptance', {}).get('base_publication')), resuming=self.resuming,
-                projection_scope='knowledge' if knowledge_only else 'with_sources')
-            knowledge_only = checkpoint.projection_scope == 'knowledge'
-        records = records_for(snapshot, content)
-        if knowledge_only:
-            records = [source_metadata(record) if record['kind'] == 'source' else record for record in records]
-        searchable = [record for record in records if not knowledge_only or record['kind'] != 'source']
+                base=manifest.get('acceptance', {}).get('base_publication')), resuming=self.resuming)
+        records = [source_metadata(record) if record['kind'] == 'source' else record
+                   for record in records_for(snapshot, content)]
+        searchable = [record for record in records if record['kind'] != 'source']
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'profile.json'
             path.write_text(json.dumps(profile))
@@ -153,8 +150,7 @@ class NativeProjection:
                 'record_count': len(records), 'chunk_count': len(chunks),
                 'vector_artifacts': artifacts, 'vector_max_error': max_error,
                 'native_export_excluded_ids': excluded_ids,
-                **({'projection_scope': 'knowledge', 'serving_chunks': chunk_manifest(chunks)}
-                   if knowledge_only else {}),
+                'projection_scope': 'knowledge', 'serving_chunks': chunk_manifest(chunks),
                 'vector_export_scope': 'exact graph chunk membership',
                 'timing': {'materialize_seconds': materialized-started, 'index_seconds': indexed-materialized,
                            'verify_seconds': time.monotonic()-indexed}, 'update_mode': 'same-database-full-document-replacement'}

@@ -194,8 +194,7 @@ def test_question_uses_distinct_visible_passages_in_rank_order(tmp_path, monkeyp
     reader.policy = lambda: set(reader.records) - {'hidden'}
     # The first eligible page is filled by two records of the same passage.
     order = ['label', 'a'] + ['b'] * 999 + ['c', 'd', 'e', 'f', 'hidden']
-    docs = [{'@type': 'Chunk', '@id': str(i), 'record': rid, 'start': 0, 'end': 10}
-            for i, rid in enumerate(order)]
+    reader.serving = {'chunks': [[str(i), rid, 0, 10] for i, rid in enumerate(order)], 'grounds': []}
 
     def search(method, path, body):
         assert path.endswith('/commit/g') and body['exact_commit']
@@ -205,7 +204,7 @@ def test_question_uses_distinct_visible_passages_in_rank_order(tmp_path, monkeyp
         return {'headers': {'terminusdb-data-version': 'commit:g'},
                 'body': [{'id': cid} for cid in ids]}
 
-    reader.graph = SimpleNamespace(database='fixture', trace=[{}], documents=lambda _: docs, call=search)
+    reader.graph = SimpleNamespace(database='fixture', trace=[{}], call=search)
     assert [h['record']['@id'] for h in reader.search('what', count=3)['hits']] == ['label', 'a', 'b']
     calls = []
 

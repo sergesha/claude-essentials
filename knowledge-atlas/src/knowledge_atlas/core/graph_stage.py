@@ -424,15 +424,3 @@ class GraphStage:
         result = self.call('HEAD', '/api/document/' + self.database + '/local/commit/' + commit)
         if result['headers'].get('terminusdb-data-version') != 'commit:' + commit:
             raise ValueError('served graph commit mismatch')
-
-    def chunk_headers(self, commit):
-        """Recover the prefilter for a legacy index without transferring text."""
-        result = self.call('POST', '/api/graphql/' + self.database + '/local/commit/' + commit,
-                           {'query': '{Chunk{key start end record{key}}}'})
-        body = result['body']
-        if result['headers'].get('terminusdb-data-version') != 'commit:' + commit:
-            raise ValueError('served graph commit mismatch')
-        if not isinstance(body, dict) or body.get('errors'):
-            raise ValueError('native chunk metadata query failed')
-        return [('Chunk/' + row['key'], 'Record/' + row['record']['key'],
-                 int(row['start']), int(row['end'])) for row in body['data']['Chunk']]

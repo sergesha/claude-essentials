@@ -27,9 +27,6 @@ def main() -> int:
     view_service.add_argument('--config', type=Path)
     view_service.add_argument('--container-name', help='exact name of a running Docker container')
     view.add_argument('--port',type=int,default=0)
-    prepare_reads = commands.add_parser('prepare-reads', help='Prepare retained publications for direct reads')
-    prepare_reads.add_argument('--atlas', required=True, help='registered project UUID')
-    prepare_reads.add_argument('--config', type=Path)
     args = parser.parse_args()
     try:
         if args.command == 'view':
@@ -46,18 +43,7 @@ def main() -> int:
                 asyncio.run(serve(SessionClient(args.config, args.channel, attach_existing=args.attach_existing)))
                 return 0
             config = load_config(args.config)
-            if args.command == 'prepare-reads':
-                from .core.publication import Publications
-                from .locks import AtlasLock
-                from .project_registry import project_store, resolve_project
-
-                service = service_context(config)
-                project = resolve_project(service, args.atlas)
-                store = project_store(service, project.path)
-                with AtlasLock(project.path):
-                    result = Publications(store).prepare_legacy_reads()
-                print(json.dumps(result))
-            elif args.command == 'serve':
+            if args.command == 'serve':
                 serve_service(config)
             else:
                 client = AtlasClient(service_context(config).service_root)

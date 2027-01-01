@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from ..contracts import UnsupportedAtlasFormat
 from .git_store import commit_parents, git, package_identity
 from .capture_admission import check_admission, guarded_update
 from .decision_receipts import matching_decision_receipt, validate_attribution
@@ -83,13 +84,13 @@ def acceptance_instant(receipt):
 class Publications:
     ref = 'refs/heads/ready'
     published_refs = 'refs/knowledge-atlas/published/'
-    prepared_refs = 'refs/knowledge-atlas/prepared/'
-    prepared_through = 'refs/knowledge-atlas/prepared-through'
 
     def __init__(self, store):
         self.store = store
 
     def review(self, candidate, decision, profile):
+        if 'base_publication' not in decision or self.ready() != decision['base_publication']:
+            raise ValueError('stale review: revalidate against current READY')
         snapshot = self.store.read(candidate)
         if snapshot['manifest']['status'] != 'candidate':
             raise ValueError('review requires a candidate')
@@ -99,8 +100,6 @@ class Publications:
             raise ValueError('explicit human or synthetic acceptance decision required')
         if not decision.get('actor') or not decision.get('reason'):
             raise ValueError('review actor and reason required')
-        if 'base_publication' not in decision or self.ready() != decision['base_publication']:
-            raise ValueError('stale review: revalidate against current READY')
         self._check_proposal_base(snapshot['manifest'], decision['base_publication'])
         parent = self.read(decision['base_publication']) if decision['base_publication'] else None
         validate_attribution(decision)
@@ -148,13 +147,16 @@ class Publications:
             if missing.returncode == 1:
                 return None
             raise ValueError(f'Git show-ref failed (exit {result.returncode})')
-        return result.stdout.decode().strip()
+        selected = result.stdout.decode().strip()
+        self.require_membership(selected)
+        return selected
 
     def read(self, publication, *, expected_package_id=None):
-        manifest = self.store.read(publication)['manifest']
+        manifest = json.loads(git(self.store.root, 'show', publication + ':manifest.json'))
         receipt = self._read_receipt(publication, manifest)
         if expected_package_id is not None and manifest['package_id'] != expected_package_id:
             raise ValueError('publication package identity mismatch')
+        self.require_membership(publication)
         return receipt
 
     def verify_child_receipt(self, publication, content_commit):
@@ -166,6 +168,7 @@ class Publications:
             raise ValueError('child publication package identity mismatch')
         if self._read_receipt(publication, wrapper)['content_commit'] != content_commit:
             raise ValueError('child publication/content mismatch')
+        self.require_membership(publication)
 
     def _ref_commit(self, ref):
         root = self.store.root
@@ -174,31 +177,27 @@ class Publications:
             fields = row.split()
             if fields[0] == ref:
                 if len(fields) != 2:
-                    raise ValueError('prepared publication references must be direct')
+                    raise ValueError('published membership references must be direct')
                 return fields[1]
         return None
 
-    def serving_state(self, publication):
-        """Select an independently verifiable published or prepared version."""
+    def require_membership(self, publication):
         if not isinstance(publication, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', publication):
             raise ValueError('exact publication required')
-        root = self.store.root
         member = self._ref_commit(self.published_refs + publication)
-        if member is not None:
-            if member != publication:
-                raise ValueError('publication membership points at a different version')
-            state_revision = publication
-        else:
-            state_revision = self._ref_commit(self.prepared_refs + publication)
-            if state_revision is not None:
-                if commit_parents(root, state_revision) != [publication]:
-                    raise ValueError('prepared knowledge points at a different publication')
-            elif (self._ref_commit(self.prepared_through) is not None
-                  or git(root, 'ls-tree', '--name-only', publication, serving.FILENAME)):
-                raise ValueError('publication lacks its exact published membership')
-            else:
-                return None  # Legacy projects remain readable until explicitly prepared.
-        state = serving.read(self.store, state_revision)
+        if member is None:
+            files = git(self.store.root, 'ls-tree', '--name-only', publication, 'publication.json', serving.FILENAME)
+            if files.splitlines() == ['publication.json']:
+                raise UnsupportedAtlasFormat('published knowledge requires a new Atlas project')
+            raise ValueError('publication lacks its exact published membership')
+        if member != publication:
+            raise ValueError('publication membership points at a different version')
+
+    def serving_state(self, publication):
+        """Select an independently verifiable published version."""
+        self.require_membership(publication)
+        root = self.store.root
+        state = serving.read(self.store, publication)
         receipt = state['receipt']
         content, previous = receipt['content_commit'], receipt['previous_publication']
         if commit_parents(root, publication) != ([previous, content] if previous else [content]):
@@ -213,92 +212,30 @@ class Publications:
         serving.verify_child_decisions(self.store, state['children'])
         return state
 
-    def prepare_legacy_reads(self):
-        """Validate retained publications and publish their serving data without changing IDs."""
-        ready = self.ready()
-        if ready is None:
-            return {'publication': None, 'prepared': 0}
-        root = self.store.root
-        previous_marker = self._ref_commit(self.prepared_through)
-        edits = [f'verify {self.ref} {ready}']
-        seen = set()
-        current = ready
-        prepared = 0
-        while current:
-            if current in seen:
-                raise ValueError('publication history cycle')
-            seen.add(current)
-            receipt = self.read(current)
-            member = self._ref_commit(self.published_refs + current)
-            prepared_ref = self.prepared_refs + current
-            if member is not None or self._ref_commit(prepared_ref) is not None:
-                self.serving_state(current)
-            else:
-                if git(root, 'ls-tree', '--name-only', current, serving.FILENAME):
-                    raise ValueError('publication lacks its exact published membership')
-                content = receipt['content_commit']
-                snapshot = self.store.read(content)
-                state = serving.prepare(self, snapshot, receipt, serving.receipt_blob(self.store, current))
-                revision = commit_files(root, content, {serving.FILENAME: state}, [current],
-                                        'Prepare retained publication for direct Knowledge Atlas reads')
-                edits.append(f'create {prepared_ref} {revision}')
-                prepared += 1
-            current = receipt['previous_publication']
-        if prepared or previous_marker != ready:
-            edits.append(f'update {self.prepared_through} {ready} {previous_marker or "0" * len(ready)}')
-            git(root, 'update-ref', '--stdin', data=('\n'.join(edits) + '\n').encode())
-        serving.index_legacy_overrides(self.store)
-        return {'publication': ready, 'prepared': prepared}
-
     def verify_archived_membership(self, receipts):
         """Check imported local membership against the verified READY chain."""
         root = self.store.root
-
-        def refs(prefix):
-            rows = git(root, 'for-each-ref', '--format=%(refname) %(objectname) %(symref)', prefix)
-            values = {}
-            for row in rows.splitlines():
-                fields = row.split()
-                if len(fields) != 2 or not fields[0].startswith(prefix):
-                    raise ValueError('invalid archived publication membership ref')
-                values[fields[0].removeprefix(prefix)] = fields[1]
-            return values
-
         current = self.ready()
-        marker = self._ref_commit(self.prepared_through)
-        chain = set()
-        embedded = {}
-        required_prepared = set()
-        past_marker = False
+        members = {}
         while current:
-            if current in chain or current not in receipts:
+            if current in members or current not in receipts:
                 raise ValueError('invalid archived READY publication chain')
-            chain.add(current)
-            past_marker = past_marker or current == marker
-            if git(root, 'ls-tree', '--name-only', current, serving.FILENAME):
-                embedded[current] = current
-            elif past_marker:
-                required_prepared.add(current)
+            members[current] = current
             current = receipts[current]['previous_publication']
-        if refs(self.published_refs) != embedded:
+        rows = git(root, 'for-each-ref', '--format=%(refname) %(objectname) %(symref)', self.published_refs)
+        actual = {}
+        for row in rows.splitlines():
+            fields = row.split()
+            if len(fields) != 2 or not fields[0].startswith(self.published_refs):
+                raise ValueError('invalid archived publication membership ref')
+            actual[fields[0].removeprefix(self.published_refs)] = fields[1]
+        if members != actual:
             raise ValueError('archived published membership refs disagree with the READY chain')
-        if marker is not None and marker not in chain:
-            raise ValueError('archived preparation marker is outside the READY chain')
-        prepared = refs(self.prepared_refs)
-        if not required_prepared.issubset(prepared) or not prepared.keys() <= chain - embedded.keys():
-            raise ValueError('archived prepared membership refs disagree with the READY chain')
-        for publication, revision in prepared.items():
-            if commit_parents(root, revision) != [publication]:
-                raise ValueError('archived prepared ref points at a different publication')
-            receipt = receipts[publication]
-            snapshot = self.store.read(receipt['content_commit'])
-            if serving.read(self.store, revision) != serving.prepare(
-                    self, snapshot, receipt, serving.receipt_blob(self.store, publication)):
-                raise ValueError('archived prepared knowledge differs from reviewed content')
-        return bool(chain - embedded.keys() - prepared.keys())
 
     @staticmethod
     def _require_ready_projection(receipt, content):
+        if receipt.get('projection_scope') != 'knowledge':
+            raise UnsupportedAtlasFormat('a knowledge-only projection is required')
         if 'effective_accepted_at' in receipt:
             raise ValueError('unsupported effective_accepted_at in publication evidence')
         if (receipt.get('content_commit') != content or receipt.get('ready') is not True
@@ -314,12 +251,6 @@ class Publications:
         if parents != ([previous, content] if previous else [content]):
             raise ValueError('publication does not reference its accepted content and previous publication')
         self._require_ready_projection(receipt, parents[-1])
-        changed = git(self.store.root, 'diff-tree', '-r', '--no-renames', '--ignore-submodules=none',
-                      '--name-only', content, publication)
-        prepared = bool(git(self.store.root, 'ls-tree', '--name-only', publication, serving.FILENAME))
-        expected = ['publication.json', serving.FILENAME] if prepared else ['publication.json']
-        if changed.splitlines() != expected:
-            raise ValueError('publication tree differs from reviewed content')
         manifest = json.loads(git(self.store.root, 'show', content + ':manifest.json'))
         if wrapper_manifest != manifest:
             raise ValueError('publication requires accepted content')
@@ -337,11 +268,16 @@ class Publications:
                 raise InvalidAcceptanceTime('accepted_at precedes the base publication')
         if not matching_decision_receipt(self.store, receipt):
             raise ValueError('publication lacks its matching acceptance decision')
-        if prepared:
-            state = serving.read(self.store, publication)
-            serving.require_receipt_blob(self.store, publication, state['publication_blob'])
-            if state['receipt'] != serving.compact_receipt(receipt):
-                raise ValueError('published knowledge projection disagrees with publication receipt')
+        changed = git(self.store.root, 'diff-tree', '-r', '--no-renames', '--ignore-submodules=none',
+                      '--name-only', content, publication)
+        if changed.splitlines() == ['publication.json']:
+            raise UnsupportedAtlasFormat('published knowledge requires a new Atlas project')
+        if changed.splitlines() != ['publication.json', serving.FILENAME]:
+            raise ValueError('publication tree differs from reviewed content')
+        state = serving.read(self.store, publication)
+        serving.require_receipt_blob(self.store, publication, state['publication_blob'])
+        if state['receipt'] != serving.compact_receipt(receipt):
+            raise ValueError('published knowledge projection disagrees with publication receipt')
         return receipt
 
     def _accepted_review(self, content, manifest):
@@ -360,11 +296,11 @@ class Publications:
         return review
 
     def publish(self, content, build_projection):
+        previous = self.ready()
         snapshot = self.store.read(content)
         if snapshot['manifest']['status'] != 'accepted':
             raise ValueError('unreviewed candidate cannot be published')
         review = self._accepted_review(content, snapshot['manifest'])
-        previous = self.ready()
         parent = self.read(previous) if previous else None
         if parent and parent['content_commit'] == content:
             return previous  # Reconcile a successful CAS whose acknowledgement was lost.
@@ -378,9 +314,10 @@ class Publications:
             raise ValueError('publication requires its matching acceptance decision')
         capture = snapshot.get('source_capture')
         oid = check_admission(self.store, capture, previous)
-        serving.index_legacy_overrides(self.store)
         receipt = dict(build_projection(content))
         serving_chunks = receipt.pop('serving_chunks', None)
+        if not isinstance(serving_chunks, list):
+            raise ValueError('projection requires exact published chunk membership')
         if receipt.get('profile_id') != snapshot['manifest']['profile_id']:
             raise ValueError('projection profile does not match accepted content')
         self._require_ready_projection(receipt, content)

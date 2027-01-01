@@ -37,6 +37,11 @@ class AtlasError(RuntimeError):
         super().__init__(message if message.startswith(code + ': ') else f'{code}: {message}')
 
 
+class UnsupportedAtlasFormat(AtlasError):
+    def __init__(self, message: str):
+        super().__init__('unsupported_atlas_format', message, 422)
+
+
 ATTRIBUTION_CHANNELS = frozenset(('http', 'mcp', 'viewer', 'python'))
 
 

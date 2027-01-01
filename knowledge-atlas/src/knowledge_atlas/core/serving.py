@@ -5,6 +5,7 @@ import re
 import tempfile
 
 from ..atomic import write_private
+from ..contracts import UnsupportedAtlasFormat
 from .decision_receipts import matching_decision_receipt
 from .git_store import git, package_identity
 from .graph_stage import graph_edges, records_for
@@ -46,6 +47,7 @@ def install_projection_overrides(store, projections):
         row = {'publication': publication, 'package_id': identity, 'projection': compact_receipt(receipt)}
         write_private(generation / (publication + '.json'), json.dumps(row))
     write_private(root / 'current', generation.name + '\n')
+    return generation
 
 
 def projection_override(store, publication):
@@ -53,18 +55,7 @@ def projection_override(store, publication):
     try:
         generation = (root / 'current').read_text().strip()
     except FileNotFoundError:
-        # Older restores keep a single inventory until an explicit preparation.
-        legacy = store.base / 'rebuilt-projections.json'
-        if not legacy.exists():
-            return None
-        mapping = json.loads(legacy.read_text())
-        if not isinstance(mapping, dict):
-            raise ValueError('invalid rebuilt projection inventory')
-        if publication not in mapping:
-            return None
-        if not isinstance(mapping[publication], dict):
-            raise ValueError('invalid rebuilt projection binding')
-        return mapping[publication]
+        return None
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', generation):
         raise ValueError('invalid rebuilt projection generation')
     path = root / generation / (publication + '.json')
@@ -77,16 +68,6 @@ def projection_override(store, publication):
             or row.get('package_id') != package_identity(store.root, 'HEAD')):
         raise ValueError('rebuilt projection belongs to a different project or publication')
     return row['projection']
-
-
-def index_legacy_overrides(store):
-    legacy = store.base / 'rebuilt-projections.json'
-    if not legacy.exists() or (store.base / OVERRIDES / 'current').exists():
-        return
-    projections = json.loads(legacy.read_text())
-    if not isinstance(projections, dict):
-        raise ValueError('invalid rebuilt projection inventory')
-    install_projection_overrides(store, projections)
 
 
 def compact_receipt(receipt):
@@ -200,7 +181,7 @@ def ground_sets(store, content, records, publications, previous):
                  rid for docs in grounds.values() for rid in docs)))
 
 
-def prepare(publications, snapshot, receipt, publication_blob, chunks=None):
+def prepare(publications, snapshot, receipt, publication_blob, chunks):
     content = receipt['content_commit']
     records = records_for(snapshot, content)
     grounds, historical_ids = ground_sets(publications.store, content, records, publications,
@@ -224,5 +205,7 @@ def prepare(publications, snapshot, receipt, publication_blob, chunks=None):
 def read(store, publication):
     state = json.loads(git(store.root, 'show', publication + ':' + FILENAME))
     if not isinstance(state, dict) or type(state.get('format')) is not int or state['format'] != FORMAT:
-        raise ValueError('unsupported publication serving format')
+        raise UnsupportedAtlasFormat('unsupported publication serving format')
+    if not isinstance(state.get('chunks'), list):
+        raise UnsupportedAtlasFormat('publication lacks exact chunk membership')
     return state
