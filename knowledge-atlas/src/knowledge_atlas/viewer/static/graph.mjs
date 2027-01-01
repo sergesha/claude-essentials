@@ -94,11 +94,11 @@ export class GraphExplorer{
     if(!edges.length)this.$('graph-edges').append(this.node('p','No connections in this visible layer. Enable reference links or expand another object.','help-text'));
   }
   resize(){this.cy?.resize();}
-  async inspect(id,edge=null,citation=null){
+  async inspect(id,edge=null,citation=null,sourceArchive=Boolean(citation)){
     const epoch=this.generation,selection=++this.selection,box=this.$('graph-inspector');
     box.replaceChildren(this.node('p','Loading evidence…','help-text'));
     try{
-      const data=await this.request('evidence.read',{record_id:id},epoch);
+      const data=await this.request('evidence.read',{record_id:id,source_archive:sourceArchive},epoch);
       if(epoch!==this.generation||selection!==this.selection)return;
       const record=data?.record;
       if(!record){box.replaceChildren(this.node('p','Evidence unavailable in this publication.','help-text'));return;}
@@ -119,11 +119,17 @@ export class GraphExplorer{
       const actions=this.node('div',undefined,'graph-actions');
       actions.append(this.button('Expand neighbors',()=>this.expand(id)),this.button('Start here',()=>this.open(id)));
       if(record.kind==='wiki')actions.append(this.button('Read wiki page ↗',()=>{if(epoch===this.generation)return this.onOpenPage(id);}));
+      if(record.kind==='source'&&!sourceArchive)actions.append(this.button('Open retained source text',()=>this.inspect(id,edge,citation,true)));
       box.append(actions);
       const span=evidenceSpan(record,citation);
       if(citation)box.append(this.details('Original cited fragment & source pin',citation));
       if(span)box.append(this.node('p','The supplied character span and quote match this selected-publication record. The original source commit remains in the citation details.','help-text'));
-      if(record.kind==='source'&&!span)box.append(this.node('p',citation?'Stored source document. The supplied fragment could not be verified in this version; showing the whole document.':'Stored source document. No paragraph locator was supplied for this selection; the complete text is shown below.','help-text'));
+      if(record.kind==='source'&&!span){
+        const explanation=data.source_archive==='unavailable'?'The selected publication retains provenance. Its source rendering is unavailable.':
+          !sourceArchive?'Source provenance in the selected publication.':
+          citation?'The supplied fragment could not be verified in this retained rendering.':'Retained source rendering.';
+        box.append(this.node('p',explanation,'help-text'));
+      }
       const content=this.node('div',undefined,'graph-record');let mark;
       if(span){mark=this.node('mark',span.quote);content.append(this.node('span',span.before),mark,this.node('span',span.after));}
       else content.textContent=record.text||'No text supplied.';

@@ -68,7 +68,7 @@ def check_admission(store, capture, base_publication):
     return oid
 
 
-def guarded_update(store, capture, ready, ref, target, oid):
+def guarded_update(store, capture, ready, ref, target, oid, *, membership_ref=None):
     """An unrelated control writer may win. Re-evaluate before retrying."""
     from .publication import Publications
     zero = '0' * len(target)
@@ -78,6 +78,8 @@ def guarded_update(store, capture, ready, ref, target, oid):
             transaction += f'verify {Publications.ref} {ready or zero}\n'
         expected = (ready or zero) if ref == Publications.ref else zero
         transaction += f'update {ref} {target} {expected}\n'
+        if membership_ref is not None:
+            transaction += f'create {membership_ref} {target}\n'
         try:
             git(store.root, 'update-ref', '--stdin', data=transaction.encode())
             return

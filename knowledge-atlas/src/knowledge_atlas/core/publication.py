@@ -11,9 +11,15 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
-from .git_store import git, package_identity
+from .git_store import commit_parents, git, package_identity
 from .capture_admission import check_admission, guarded_update
 from .decision_receipts import matching_decision_receipt, validate_attribution
+from . import serving
+
+
+def _file_bytes(value):
+    return value if isinstance(value, bytes) else (
+        json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode()
 
 
 def commit_files(repo, base, files, parents, message, *, gitlinks=None, remove_paths=()):
@@ -32,8 +38,7 @@ def commit_files(repo, base, files, parents, message, *, gitlinks=None, remove_p
         if remove_paths:
             run('update-index', '--force-remove', '--', *remove_paths)
         for name, value in files.items():
-            raw = value if isinstance(value,bytes) else (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode()
-            oid = run('hash-object', '-w', '--stdin', data=raw)
+            oid = run('hash-object', '-w', '--stdin', data=_file_bytes(value))
             run('update-index', '--add', '--cacheinfo', '100644,' + oid + ',' + name)
         for name,oid in (gitlinks or {}).items():
             run('update-index','--add','--cacheinfo','160000,'+oid+','+name)
@@ -77,6 +82,7 @@ def acceptance_instant(receipt):
 
 class Publications:
     ref = 'refs/heads/ready'
+    published_refs = 'refs/knowledge-atlas/published/'
 
     def __init__(self, store):
         self.store = store
@@ -159,6 +165,31 @@ class Publications:
         if self._read_receipt(publication, wrapper)['content_commit'] != content_commit:
             raise ValueError('child publication/content mismatch')
 
+    def serving_state(self, publication):
+        """Select an independently verifiable version registered at publication."""
+        if not isinstance(publication, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', publication):
+            raise ValueError('exact publication required')
+        root = self.store.root
+        ref = self.published_refs + publication
+        if git(root, 'for-each-ref', '--format=%(refname) %(objectname) %(symref)', ref) != ref + ' ' + publication:
+            if git(root, 'ls-tree', '--name-only', publication, serving.FILENAME):
+                raise ValueError('publication lacks its exact published membership')
+            return None  # Pre-existing publication format, validated by the legacy reader.
+        state = serving.read(self.store, publication)
+        receipt = state['receipt']
+        content, previous = receipt['content_commit'], receipt['previous_publication']
+        if commit_parents(root, publication) != ([previous, content] if previous else [content]):
+            raise ValueError('published knowledge does not match the selected publication')
+        if state['package_id'] != package_identity(root, 'HEAD'):
+            raise ValueError('publication package identity mismatch')
+        serving.require_receipt_blob(self.store, publication, state['publication_blob'])
+        self._require_ready_projection(receipt, content)
+        acceptance_instant(receipt)
+        if not matching_decision_receipt(self.store, receipt):
+            raise ValueError('publication lacks its matching acceptance decision')
+        serving.verify_child_decisions(self.store, state['children'])
+        return state
+
     @staticmethod
     def _require_ready_projection(receipt, content):
         if 'effective_accepted_at' in receipt:
@@ -178,7 +209,9 @@ class Publications:
         self._require_ready_projection(receipt, parents[-1])
         changed = git(self.store.root, 'diff-tree', '-r', '--no-renames', '--ignore-submodules=none',
                       '--name-only', content, publication)
-        if changed != 'publication.json':
+        prepared = bool(git(self.store.root, 'ls-tree', '--name-only', publication, serving.FILENAME))
+        expected = ['publication.json', serving.FILENAME] if prepared else ['publication.json']
+        if changed.splitlines() != expected:
             raise ValueError('publication tree differs from reviewed content')
         manifest = json.loads(git(self.store.root, 'show', content + ':manifest.json'))
         if wrapper_manifest != manifest:
@@ -197,6 +230,11 @@ class Publications:
                 raise InvalidAcceptanceTime('accepted_at precedes the base publication')
         if not matching_decision_receipt(self.store, receipt):
             raise ValueError('publication lacks its matching acceptance decision')
+        if prepared:
+            state = serving.read(self.store, publication)
+            serving.require_receipt_blob(self.store, publication, state['publication_blob'])
+            if state['receipt'] != serving.compact_receipt(receipt):
+                raise ValueError('published knowledge projection disagrees with publication receipt')
         return receipt
 
     def _accepted_review(self, content, manifest):
@@ -233,16 +271,23 @@ class Publications:
             raise ValueError('publication requires its matching acceptance decision')
         capture = snapshot.get('source_capture')
         oid = check_admission(self.store, capture, previous)
-        receipt = build_projection(content)
+        receipt = dict(build_projection(content))
+        serving_chunks = receipt.pop('serving_chunks', None)
         if receipt.get('profile_id') != snapshot['manifest']['profile_id']:
             raise ValueError('projection profile does not match accepted content')
         self._require_ready_projection(receipt, content)
         publication = {**receipt, **metadata, 'published_at': datetime.now().astimezone().isoformat()}
+        publication_bytes = _file_bytes(publication)
+        publication_blob = git(self.store.root, 'hash-object', '--stdin', data=publication_bytes)
         parents = [previous, content] if previous else [content]
-        result = commit_files(self.store.root, content, {'publication.json': publication}, parents,
+        result = commit_files(self.store.root, content, {
+            'publication.json': publication_bytes,
+            serving.FILENAME: serving.prepare(self, snapshot, publication, publication_blob, serving_chunks),
+        }, parents,
                               'Publish consistent accepted atlas slice')
         try:
-            guarded_update(self.store, capture, previous, self.ref, result, oid)
+            guarded_update(self.store, capture, previous, self.ref, result, oid,
+                           membership_ref=self.published_refs + result)
         except ValueError as error:
             # A competing publisher may have won while this projection was built.
             current = self.ready()

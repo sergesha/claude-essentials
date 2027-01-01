@@ -15,6 +15,7 @@ from .graph_stage import records_for, record_schema
 from .vector_projection import chunk_schema
 from .vector_chunks import chunks_for
 from .embedding_provider import initialize_cache, verified_vectors, raw_vectors
+from .serving import source_metadata
 
 
 def canonical_record(record):
@@ -54,17 +55,20 @@ class NativeProjection:
         self.resuming = False
         self.tokenizer, self.formatter, self.cache = tokenizer, formatter, Path(cache)
 
-    def build(self, content):
+    def build(self, content, *, knowledge_only=True):
         started = time.monotonic()
         snapshot = self.store.read(content)
         if snapshot['manifest']['status'] != 'accepted':
             raise ValueError('accepted Git content required')
         profile = json.loads(git(self.store.root, 'show', content + ':embedding-profile.json'))
         records = records_for(snapshot, content)
+        if knowledge_only:
+            records = [source_metadata(record) if record['kind'] == 'source' else record for record in records]
+        searchable = [record for record in records if not knowledge_only or record['kind'] != 'source']
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'profile.json'
             path.write_text(json.dumps(profile))
-            chunks = chunks_for(records, path, self.tokenizer, self.formatter)
+            chunks = chunks_for(searchable, path, self.tokenizer, self.formatter)
         initialize_cache(self.cache)
         g = self.graph
         checkpoint = None
@@ -147,6 +151,9 @@ class NativeProjection:
                 'record_count': len(records), 'chunk_count': len(chunks),
                 'vector_artifacts': artifacts, 'vector_max_error': max_error,
                 'native_export_excluded_ids': excluded_ids,
+                **({'projection_scope': 'knowledge', 'serving_chunks': [
+                    ['Chunk/' + row['key'], row['record'], row['start'], row['end']] for row in chunks
+                ]} if knowledge_only else {}),
                 'vector_export_scope': 'exact graph chunk membership',
                 'timing': {'materialize_seconds': materialized-started, 'index_seconds': indexed-materialized,
                            'verify_seconds': time.monotonic()-indexed}, 'update_mode': 'same-database-full-document-replacement'}

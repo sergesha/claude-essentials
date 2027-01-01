@@ -6,13 +6,9 @@ establish that a statement is applicable to the caller's case.
 """
 import json
 from .applicability import assess, instant
-from .graph_stage import GraphStage, records_for
+from .graph_stage import GraphStage, graph_edges, records_for, short_id
 from .publication import Publications, acceptance_instant
 from .decision_receipts import matching_decision_receipt
-
-
-def short_id(value):
-    return value.split('/data/')[-1]
 
 
 def projection_receipt(store, publication, receipt):
@@ -35,7 +31,8 @@ def projection_receipt(store, publication, receipt):
 
 
 class AtlasReader:
-    def __init__(self, store, url, policy, publication=None, *, as_known_at=None, verify_database=None):
+    def __init__(self, store, url, policy, publication=None, *, as_known_at=None, verify_database=None,
+                 ordinary=False):
         if publication is not None and as_known_at is not None:
             raise ValueError('choose publication or as_known_at, not both')
         self.store, self.pubs, self.policy = store, Publications(store), policy
@@ -44,6 +41,16 @@ class AtlasReader:
         if not self.publication:
             raise ValueError('no published slice')
         self.chain = {}
+        self.serving = self.pubs.serving_state(self.publication) if ordinary and as_known_at is None else None
+        if self.serving is not None:
+            receipt = self.serving['receipt']
+            self.chain[self.publication] = receipt
+            self.records = self.serving['records']
+            self.recorded_at = self.serving['recorded_at']
+            self.prepared_grounds = {(row['package'], row['commit']): row['records']
+                                     for row in self.serving['grounds']}
+            self._open_graph(url, receipt, verify_database)
+            return
         current = self.ready_at_open
         while current:
             if current in self.chain:
@@ -62,14 +69,19 @@ class AtlasReader:
             self.publication = selected
         if self.publication not in self.chain:
             raise ValueError('slice is not in published history')
-        self.receipt = projection_receipt(store, self.publication, self.chain[self.publication])
+        self._open_graph(url, self.chain[self.publication], verify_database)
+        self.records = self._records(self.publication)
+
+    def _open_graph(self, url, receipt, verify_database):
+        self.receipt = projection_receipt(self.store, self.publication, receipt)
         database_name = self.receipt['database']
         if verify_database is not None:
             verify_database(database_name)
-        self.records = self._records(self.publication)
         self.graph = GraphStage(url, database_name)
 
     def matching_decision_receipt(self, publication=None):
+        if self.serving is not None and publication in (None, self.publication):
+            return True  # Verified against the current decision ref when the selection opened.
         if not matching_decision_receipt(self.store, self.chain[publication or self.publication]):
             raise ValueError('publication lacks its matching acceptance decision')
         return True
@@ -80,14 +92,15 @@ class AtlasReader:
         content = self.chain[publication]['content_commit']
         return {d['@id']: d for d in records_for(self.store.read(content), content)}
 
-    def _visible(self, records):
+    def _visible(self, records, candidates=None):
         allowed = set(self.policy())
         historical = {}
         # A node is scoped to its exact document set, including pinned package
         # provenance. Traverse dependencies once, then propagate denial backwards.
         # This keeps valid cycles visible without caching an optimistic cycle
         # result that could conceal a denied descendant.
-        roots = {(id(records), rid) for rid in allowed & set(records)}
+        roots = {(id(records), rid) for rid in allowed.intersection(records if candidates is None else candidates)
+                 if rid in records}
         pending = [(rid, records) for _, rid in roots]
         visited, denied, dependents = set(), set(), {}
         while pending:
@@ -108,9 +121,13 @@ class AtlasReader:
                         package = citation.get('source_package_id')
                         source_key = (package, commit)
                         if source_key not in historical:
-                            source = (self.store.read_package(package, commit, atlas_commit=self.receipt['content_commit'])
-                                      if package else self.store.read(commit))
-                            historical[source_key] = {d['@id']: d for d in records_for(source, commit, namespace=package)}
+                            prepared = getattr(self, 'prepared_grounds', None)
+                            if prepared is not None:
+                                historical[source_key] = prepared.get(source_key, {})
+                            else:
+                                source = (self.store.read_package(package, commit, atlas_commit=self.receipt['content_commit'])
+                                          if package else self.store.read(commit))
+                                historical[source_key] = {d['@id']: d for d in records_for(source, commit, namespace=package)}
                         dependencies.append((citation['record_id'], historical[source_key]))
                 for child, child_docs in dependencies:
                     dependents.setdefault((id(child_docs), child), set()).add(token)
@@ -137,8 +154,10 @@ class AtlasReader:
             raise ValueError('positive result count required')
         if purpose not in ('research', 'recommendation'):
             raise ValueError('supported search purpose required')
-        visible = self._visible(self.records)
-        allowed = visible if eligible is None else visible & set(eligible)
+        serving = getattr(self, 'serving', None)
+        allowed = self._visible(self.records, eligible)
+        if serving is not None:
+            allowed = {rid for rid in allowed if self.records[rid]['kind'] != 'source'}
         if purpose == 'recommendation':
             allowed = {rid for rid in allowed if self.records[rid]['kind'] != 'judgment'
                        or (self.records[rid]['status'] == 'accepted'
@@ -158,9 +177,15 @@ class AtlasReader:
                 if not ranked:
                     hits=[{'record':self.records[rid],'distance':None} for rid in sorted(allowed)[:count]]
                     return {**base,'status':'matches','score_type':'typed_filter','hits':hits,'graph_commit':self.receipt['graph_commit']}
-            docs = self.graph.documents(self.receipt['graph_commit'])
-            chunks = {short_id(d['@id']): d for d in docs
-                      if d['@type'] == 'Chunk' and short_id(d['record']) in allowed}
+            commit = self.receipt['graph_commit']
+            if serving is not None:
+                headers = serving.get('chunks')
+                if headers is None:
+                    headers = self.graph.chunk_headers(commit)
+            else:
+                headers = [(short_id(row['@id']), short_id(row['record']), row['start'], row['end'])
+                           for row in self.graph.documents(commit) if row['@type'] == 'Chunk']
+            chunks = {cid: (rid, start, end) for cid, rid, start, end in headers if rid in allowed}
             if not chunks:
                 raise ValueError('published eligible records have no chunks')
             # Native HTTP permits at most 1000 results per page. Keep the
@@ -169,7 +194,7 @@ class AtlasReader:
             hits = [];seen = set();offset = 0
             passages = set()
             while offset < len(chunks):
-                page_count = min(1000, len(chunks) - offset)
+                page_count = min(1000 if serving is None else max(32, count), len(chunks) - offset)
                 body = {'q': query, 'mode': mode, 'start': offset, 'count': page_count,
                         'doc_id': sorted(chunks), 'exact_commit': True}
                 response = self.graph.call('POST', '/api/search/' + self.graph.database + '/local/commit/' + self.receipt['graph_commit'], body)
@@ -181,7 +206,7 @@ class AtlasReader:
                     cid = short_id(hit['id'])
                     if cid not in chunks:
                         raise ValueError('native search returned an ineligible chunk')
-                    chunk = chunks[cid];rid = short_id(chunk['record'])
+                    rid, start, end = chunks[cid]
                     if rid in seen:
                         continue
                     seen.add(rid)
@@ -195,20 +220,37 @@ class AtlasReader:
                                 continue
                             passages.add(key)
                     hits.append({'record': record, 'distance': hit.get('distance'),
-                                 'matched_span': {'start': chunk['start'], 'end': chunk['end']}})
+                                 'matched_span': {'start': start, 'end': end}})
                 if len(hits) >= count or len(page) < page_count:
                     break
                 offset += page_count
             return {**base, 'status': 'matches' if hits else 'no_matches', 'hits': hits[:count],
                     'graph_commit': self.receipt['graph_commit']}
-        except (RuntimeError, ValueError, OSError):
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError):
             return {**base, 'status': 'technical_error', 'reason': 'exact search projection unavailable or inconsistent'}
 
     def retrieve_evidence(self, record_id):
-        if record_id not in self._visible(self.records):
+        if record_id not in self._visible(self.records, (record_id,)):
             return None
         return {'publication_commit': self.publication, 'record': self.records[record_id],
                 'acceptance_kind': self.receipt['acceptance_kind']}
+
+    def inspect_source(self, result):
+        """Recover the requested rendering from archival data when available."""
+        record = result['record']
+        if record['kind'] != 'source' or self.serving is None:
+            return result
+        from .serving import source_metadata
+
+        content = self.receipt['content_commit']
+        try:
+            snapshot = self.store.read(content)
+            archived = next(row for row in records_for(snapshot, content) if row['@id'] == record['@id'])
+            if source_metadata(archived) != record:
+                raise ValueError('archival source metadata differs from the publication')
+        except (KeyError, OSError, StopIteration, ValueError):
+            return {**result, 'source_archive': 'unavailable'}
+        return {**result, 'record': archived, 'source_archive': 'available'}
 
     def answer(self, record_id, context, *, valid_at=None):
         visible = self._visible(self.records)
@@ -223,10 +265,13 @@ class AtlasReader:
         try:
             # An application answer must use the exact published graph as well
             # as its canonical Git content, never a current-branch substitute.
-            docs = self.graph.documents(self.receipt['graph_commit'])
-            projected = {short_id(d['@id']): d for d in docs if d['@type'] == 'Record'}
-            if any(projected.get(rid, {}).get('payload') != self.records[rid]['payload'] for rid in semantic):
-                raise ValueError('semantic graph/Git mismatch')
+            if self.serving is not None:
+                self._verify_graph_records(semantic.keys())
+            else:
+                docs = self.graph.documents(self.receipt['graph_commit'])
+                projected = {short_id(d['@id']): d for d in docs if d['@type'] == 'Record'}
+                if any(projected.get(rid, {}).get('payload') != self.records[rid]['payload'] for rid in semantic):
+                    raise ValueError('semantic graph/Git mismatch')
             evaluation = assess(semantic, record_id, context, valid_at=valid_at)
             record = semantic[record_id]
             conflicts = evaluation['conflicts']
@@ -253,9 +298,27 @@ class AtlasReader:
                     'provenance': record['provenance'], 'assessment': evaluation,
                     'declared_opposition': evaluation['declared_opposition'],
                     'revision_reason': record.get('reason')}
-        except (RuntimeError, ValueError, OSError):
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError):
             return {**base, 'status': 'technical_error', 'result': None,
                     'reason': 'exact application projection unavailable or inconsistent'}
+
+    def _verify_graph_records(self, record_ids):
+        commit = self.receipt['graph_commit']
+        # Source links resolve through the compact provenance in the publication.
+        # Older projections can carry the full rendering in their source documents.
+        knowledge_ids = {rid for rid in record_ids if self.records[rid]['kind'] != 'source'}
+        if not knowledge_ids:
+            self.graph.require_commit(commit)
+            return
+        docs = self.graph.documents_by_id(commit, knowledge_ids)
+        projected = {short_id(row['@id']): row for row in docs if row['@type'] == 'Record'}
+        if projected.keys() != knowledge_ids or len(docs) != len(knowledge_ids):
+            raise ValueError('graph membership differs from published knowledge')
+        for rid, row in projected.items():
+            record = self.records[rid]
+            if (row['payload'] != record['payload']
+                    or set(map(short_id, row.get('links', []))) != set(record.get('links', []))):
+                raise ValueError('graph content differs from published knowledge')
 
     def graph_neighborhood(self, record_id, *, depth=None, result_limit=None):
         bounded = depth is not None or result_limit is not None
@@ -267,100 +330,79 @@ class AtlasReader:
         if record_id not in visible:
             return None
         try:
-            docs = self.graph.documents(self.receipt['graph_commit'])
-            graph = {short_id(d['@id']): d for d in docs if d['@type'] == 'Record'}
-            if bounded and any(graph.get(rid, {}).get('payload') != self.records[rid]['payload'] for rid in visible):
-                raise ValueError('graph/Git mismatch')
-        except (RuntimeError, ValueError, OSError):
+            if self.serving is not None and bounded:
+                neighborhood = self.serving['graph']
+            else:
+                docs = self.graph.documents(self.receipt['graph_commit'])
+                graph = {short_id(row['@id']): row for row in docs if row['@type'] == 'Record'}
+                if not bounded:
+                    outgoing = {short_id(ref) for ref in graph[record_id].get('links', [])} & visible
+                    incoming = {rid for rid, row in graph.items()
+                                if record_id in map(short_id, row.get('links', []))} & visible
+                    return {'publication_commit': self.publication, 'record': self.records[record_id],
+                            'outgoing': [self.records[rid] for rid in sorted(outgoing)],
+                            'incoming': [self.records[rid] for rid in sorted(incoming)]}
+                if any(graph.get(rid, {}).get('payload') != self.records[rid]['payload'] for rid in visible):
+                    raise ValueError('graph/Git mismatch')
+                neighborhood = graph_edges({rid: graph[rid] for rid in visible})
+            return self._expand_graph(record_id, visible, neighborhood, depth, result_limit)
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError):
             if not bounded:
                 raise
             return {'publication_commit': self.publication, 'status': 'technical_error',
                     'complete': False, 'absence_proven': False,
                     'reason': 'exact graph projection unavailable or inconsistent'}
-        outgoing = {short_id(x) for x in graph[record_id].get('links', [])} & visible
-        incoming = {rid for rid,d in graph.items() if record_id in map(short_id, d.get('links', []))} & visible
-        if bounded:
-            max_depth = 1 if depth is None else depth
-            limit = len(visible) if result_limit is None else result_limit
-            adjacency = {rid: {} for rid in visible}
-            edges = []
-            def connect(edge):
-                left, right = edge['from'], edge['to']
-                if left not in visible or right not in visible:
-                    return
-                edges.append(edge)
-                for source, target in ((left, right), (right, left)):
-                    previous = adjacency[source].get(target)
-                    if previous is None or previous['representation'] == 'native_link':
-                        adjacency[source][target] = edge
-            payloads = {rid: json.loads(graph[rid]['payload']) for rid in visible}
-            local_ids = {(p.get('package_id'), p['local_id']): rid for rid,p in payloads.items()
-                         if isinstance(p.get('local_id'), str)}
-            for rid in sorted(visible):
-                for target in map(short_id, graph[rid].get('links', [])):
-                    connect({'id': rid, 'from': rid, 'to': target, 'type': 'links',
-                             'representation': 'native_link'})
-                payload = payloads[rid]
-                if (graph[rid]['kind']=='attribute' and graph[rid]['status']=='accepted'
-                        and payload.get('status')=='resolved' and 'subject' in graph[rid]):
-                    connect({'id':rid,'from':short_id(graph[rid]['subject']),'to':rid,
-                             'type':payload['type_id'],'representation':'controlled_attribute',
-                             'value':payload['value'],'phrase':payload['phrase'],
-                             'definition':payload['type_definition'],
-                             **{f:payload[f] for f in ('polarity','details','qualifiers','when','ended') if f in payload}})
-                if (graph[rid]['kind']=='relation' and graph[rid]['status']=='accepted'
-                        and payload.get('status')=='resolved' and 'subject' in graph[rid] and 'object' in graph[rid]):
-                    connect({'id': rid, 'from': short_id(graph[rid]['subject']),
-                             'to': short_id(graph[rid]['object']), 'type': payload['type_id'],
-                             'polarity':payload['polarity'], 'details':payload['details'],
-                             'qualifiers':payload['qualifiers'], 'when':payload['when'],
-                             'value':payload['value'], 'definition':payload['type_definition'],
-                             'representation': 'controlled_relation',
-                             **{f:payload[f] for f in ('ended',) if f in payload}})
-                if (graph[rid]['status']=='accepted' and payload.get('relation_type_definition',{}).get('id')==payload.get('type')
-                        and all(isinstance(payload.get(f), str) and payload[f] for f in ('from', 'to', 'type'))):
-                    def endpoint(ref):
-                        return ref if ref.startswith('Record/') else local_ids.get((payload.get('package_id'), ref))
-                    connect({'id': rid, 'from': endpoint(payload['from']), 'to': endpoint(payload['to']),
-                             'type': payload['type'], 'representation': 'retained_relation',
-                             'definition':payload['relation_type_definition'],
-                             'polarity':payload.get('polarity','unknown'),
-                             **{f:payload[f] for f in ('conditions','qualifiers','valid_time','when','ended','value','details') if f in payload}})
-            # Paths may walk incoming edges, but never reverse their stored roles.
-            # Relation IDs reference their full retained records, not endorsement.
-            selected = [record_id]
-            seen = {record_id}
-            paths = {record_id: {'snapshot': self.publication, 'nodes': [record_id], 'edges': []}}
-            queue = [(record_id, 0)]
-            truncated = False
-            for rid, distance in queue:
-                if distance >= max_depth:
+
+    def _expand_graph(self, record_id, visible, neighborhood, depth, result_limit):
+        max_depth = 1 if depth is None else depth
+        limit = len(visible) if result_limit is None else result_limit
+        edges, by_endpoint = neighborhood['edges'], neighborhood['by_endpoint']
+        selected = [record_id]
+        seen = {record_id}
+        paths = {record_id: {'snapshot': self.publication, 'nodes': [record_id], 'edges': []}}
+        queue = [(record_id, 0)]
+        truncated = False
+
+        def visible_edge(edge):
+            return edge['from'] in visible and edge['to'] in visible and edge['id'] in visible
+
+        for rid, distance in queue:
+            if distance >= max_depth:
+                continue
+            neighbors = {}
+            for index in by_endpoint.get(rid, []):
+                edge = edges[index]
+                if not visible_edge(edge):
                     continue
-                for target in sorted(adjacency[rid]):
-                    if target in seen:
-                        continue
-                    if len(selected) == limit:
-                        truncated = True
-                        break
-                    seen.add(target)
-                    selected.append(target)
-                    paths[target] = {'snapshot': self.publication,
-                                     'nodes': paths[rid]['nodes'] + [target],
-                                     'edges': paths[rid]['edges'] + [adjacency[rid][target]]}
-                    queue.append((target, distance + 1))
-                if truncated:
+                target = edge['to'] if edge['from'] == rid else edge['from']
+                previous = neighbors.get(target)
+                if previous is None or previous['representation'] == 'native_link':
+                    neighbors[target] = edge
+            for target in sorted(neighbors):
+                if target in seen:
+                    continue
+                if len(selected) == limit:
+                    truncated = True
                     break
-            return {'publication_commit': self.publication, 'graph_commit': self.receipt['graph_commit'],
-                    'status': 'partial' if truncated else 'ok', 'ids': selected,
-                    'records': [self.records[rid] for rid in selected],
-                    'edges': [edge for edge in edges if edge['from'] in seen and edge['to'] in seen],
-                    'paths': [paths[rid] for rid in selected],
-                    'depth': max_depth, 'truncated': truncated, 'complete': not truncated,
-                    'completeness_scope': 'requested depth in the current visible graph',
-                    'absence_proven': False}
-        return {'publication_commit': self.publication, 'record': self.records[record_id],
-                'outgoing': [self.records[rid] for rid in sorted(outgoing)],
-                'incoming': [self.records[rid] for rid in sorted(incoming)]}
+                seen.add(target)
+                selected.append(target)
+                paths[target] = {'snapshot': self.publication, 'nodes': paths[rid]['nodes'] + [target],
+                                 'edges': paths[rid]['edges'] + [neighbors[target]]}
+                queue.append((target, distance + 1))
+            if truncated:
+                break
+        indices = {index for rid in selected for index in by_endpoint.get(rid, [])}
+        displayed = [edges[index] for index in sorted(indices) if visible_edge(edges[index])
+                     and edges[index]['from'] in seen and edges[index]['to'] in seen]
+        if self.serving is not None:
+            self._verify_graph_records(seen | {edge['id'] for edge in displayed})
+        return {'publication_commit': self.publication, 'graph_commit': self.receipt['graph_commit'],
+                'status': 'partial' if truncated else 'ok', 'ids': selected,
+                'records': [self.records[rid] for rid in selected], 'edges': displayed,
+                'paths': [paths[rid] for rid in selected], 'depth': max_depth,
+                'truncated': truncated, 'complete': not truncated,
+                'completeness_scope': 'requested depth in the current visible graph',
+                'absence_proven': False}
 
     def history(self, record_id):
         result = [];current = self.publication

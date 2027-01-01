@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 from ..contracts import ATTRIBUTION_CHANNELS, require_canonical_uuid
-from .git_store import git
+from .git_store import commit_parents, git
 
 DECISIONS = 'refs/knowledge-atlas/decisions/'
 
@@ -66,7 +66,7 @@ def _decision_entries(store, decision_id, *, verify_closure):
                             raise ValueError('decision disagrees with its accepted review')
                 if referenced not in parents:
                     parents.append(referenced)
-            if git(store.root, 'show', '-s', '--format=%P', oid).split() != parents:
+            if commit_parents(store.root, oid) != parents:
                 raise ValueError('decision parents disagree with its referenced effects')
             changed = git(store.root, 'diff-tree', '-r', '--no-renames', '--ignore-submodules=none',
                           '--name-only', receipt['candidate'], oid)

@@ -216,3 +216,32 @@ def test_question_bounds_text_around_matching_characters(tmp_path, monkeypatch):
 
     monkeypatch.setattr(model_config, 'ConfiguredModels', lambda **kw: answer)
     assert ask(context, reader).data['citations'] == ['1']
+
+
+def test_question_model_only_receives_distilled_evidence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from knowledge_atlas.actions.viewer_reads import ask
+    from knowledge_atlas.core import model_config
+
+    records = {
+        'source': {'@id': 'source', 'kind': 'source', 'text': 'Full original rendering', 'payload': '{}'},
+        'wiki': {'@id': 'wiki', 'kind': 'wiki', 'text': 'The fallback requires a failed trial.', 'payload': '{}'},
+    }
+
+    def search(*args, eligible, **kwargs):
+        return {'hits': [{'record': row} for rid, row in records.items() if rid in eligible]}
+
+    reader = SimpleNamespace(publication='p', records=records, search=search,
+                             retrieve_evidence=lambda rid: {'record': records[rid]})
+    context = SimpleNamespace(request=SimpleNamespace(payload={'question': 'When is fallback allowed?'}),
+                              service=SimpleNamespace(service_root=tmp_path), configuration={})
+    requests = []
+
+    def answer(request):
+        requests.append(request)
+        return dict(coverage='answered', answer='After a failed trial.', citations=['wiki'], unknowns=[])
+
+    monkeypatch.setattr(model_config, 'ConfiguredModels', lambda **kwargs: answer)
+    result = ask(context, reader)
+    assert result.data['citations'] == ['wiki']
+    assert [row['record_id'] for row in requests[0]['evidence']] == ['wiki']

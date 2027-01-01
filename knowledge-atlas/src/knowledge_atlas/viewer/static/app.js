@@ -5,6 +5,7 @@ const token=location.hash.slice(1);history.replaceState(null,'',location.pathnam
 let selected=null,ready=null,pageId=null,targetId=null,inspected=null;
 let project={atlasId:null,generation:0};
 let viewEpoch=0,pageEpoch=0,inspectEpoch=0;
+let historyFor=null;
 let fieldBaselines=new WeakMap(),pendingFields=null;
 const isCurrent=scope=>scope.atlasId===project.atlasId&&scope.generation===project.generation;
 let pageNames=new Map(),versionNames=new Map(),pageLinks=new Map();
@@ -124,6 +125,7 @@ function hasDraft(){
 }
 function resetProjectView(){
  selected=ready=pageId=null;
+ historyFor=null;
  viewEpoch++;pageEpoch++;
  pageNames=new Map();versionNames=new Map();pageLinks=new Map();
  for(const id of ['actor','clarification','reason','question','candidate','page-filter'])$(id).value='';
@@ -151,7 +153,7 @@ async function selectProject(atlasId){
  project={atlasId,generation:scope.generation+1};
  chooser.value=atlasId;
  resetProjectView();
- await handle(refresh)();
+ await handle(()=>refresh(opened))();
 }
 async function initialize(){
  const scope=project,result=await post('atlas.list',{});
@@ -169,7 +171,7 @@ async function loadPublication(){
  graph.reset(selected);setAskBusy(false);$('graph-page').disabled=true;resetReview();text('publication-id',selected||'No published version');for(const entry of $('timeline').children)entry.setAttribute('aria-current',String(entry.dataset.publication===selected));target(null);$('answer').replaceChildren();$('citations').replaceChildren();$('evidence').hidden=true;
  text('mode',!selected?'No published version':selected===ready?'Latest version · changes can be proposed':'Earlier version · read only');$('return-current').hidden=!ready||selected===ready;text('compare-target','To: '+(versionNames.get(selected)||'selected version'));text('answer','Ask a question to explore this version.');text('diff','Choose an earlier version to compare.');
  $('propose').disabled=!selected||selected!==ready;
- $('compare').disabled=!selected;
+ $('compare').disabled=!selected||!$('before').value;
  $('pages').replaceChildren();
  if(!selected){
   text('page','No accepted publication yet. Import and review sources through your agent.');
@@ -191,26 +193,46 @@ async function loadPublication(){
  notice((versionNames.get(selected)||'Selected version')+' · questions and pages use this version.');
  return true;
 }
-async function refresh(){
- const scope=project,epoch=viewEpoch,previous=selected;
+async function refresh(opened=null){
+ const scope=project,epoch=viewEpoch;
  if(!scope.atlasId)return;
- const active=()=>isCurrent(scope)&&epoch===viewEpoch;
- const status=await send('atlas.status',{payload:{}},scope);
- if(!active())return;
- const freshReady=status.publication;
- const history=freshReady?(await send('history',{payload:{},publication:freshReady},scope)).data.history:[];
- if(!active())return;
- ready=freshReady;
- $('publication').replaceChildren();$('before').replaceChildren();$('timeline').replaceChildren();
- versionNames=new Map();
- for(const [index,entry] of history.entries()){const oid=entry.publication_commit;const label='Version '+(history.length-index)+(oid===freshReady?' · Latest':'')+' · '+date(entry.accepted_at);versionNames.set(oid,label);
+ const response=opened??await send('atlas.open',{},scope);
+ if(!isCurrent(scope)||epoch!==viewEpoch)return;
+ if(response.data?.atlas_id!==scope.atlasId)throw new Error('The service returned a different project UUID.');
+ const freshReady=response.publication??null;
+ if(!selected||selected===ready)selected=freshReady;
+ if(ready!==freshReady||!historyFor){
+  historyFor=null;
+  $('publication').replaceChildren();$('before').replaceChildren();$('timeline').replaceChildren();
+  $('before').value='';
+  versionNames=new Map();
+  if(freshReady){versionNames.set(freshReady,'Latest version');chooseOption($('publication'),freshReady,'Latest version');}
+  if(selected&&selected!==freshReady){versionNames.set(selected,'Selected historical version');chooseOption($('publication'),selected,'Selected historical version');}
+ }
+ ready=freshReady;$('publication').value=selected||'';
+ await loadPublication();
+}
+async function loadHistory(){
+ const scope=project,current=ready;
+ if(!scope.atlasId||!current||historyFor===current)return;
+ const result=await send('history',{payload:{},publication:current},scope);
+ if(!isCurrent(scope)||current!==ready)return;
+ const history=result.data.history;
+ historyFor=current;
+ $('publication').replaceChildren();$('before').replaceChildren();$('timeline').replaceChildren();versionNames=new Map();
+ for(const [index,entry] of history.entries()){const oid=entry.publication_commit;const label='Version '+(history.length-index)+(oid===current?' · Latest':'')+' · '+date(entry.accepted_at);versionNames.set(oid,label);
   chooseOption($('publication'),oid,label);chooseOption($('before'),oid,label);
   const b=button(label+'\n'+attribution(entry),async()=>{selected=oid;$('publication').value=oid;if(await loadPublication()&&isCurrent(scope))showPanel('read',true);});b.dataset.publication=oid;b.setAttribute('aria-current',String(oid===selected));$('timeline').append(b);}
-
- selected=history.some(x=>x.publication_commit===previous)?previous:ready;$('publication').value=selected||'';
- if(history.length>1)$('before').value=history[1].publication_commit;
- const loaded=loadPublication(),publicationEpoch=viewEpoch;
- if(!await loaded||!isCurrent(scope)||publicationEpoch!==viewEpoch)return;
+ $('publication').value=selected||'';
+ $('before').value=history.find(entry=>entry.publication_commit!==selected)?.publication_commit||'';
+ $('compare').disabled=!selected||!$('before').value;
+ text('compare-target','To: '+(versionNames.get(selected)||'selected version'));
+}
+async function loadReview(){
+ const scope=project,current=ready;
+ if(!scope.atlasId)return;
+ const status=await send('atlas.status',{payload:{}},scope);
+ if(!isCurrent(scope)||current!==ready||status.publication!==current)return;
  const candidates=status.data.candidates||[];$('proposal-list').replaceChildren();chooseOption($('proposal-list'),'','Choose a saved proposal…');
  for(const [index,candidate] of candidates.entries())chooseOption($('proposal-list'),candidate,'Proposal '+(index+1)+' · '+candidate.slice(0,8)+' · '+(status.data.candidate_statuses?.[candidate]||'status unavailable'));
  if(!$('candidate').value&&candidates.length)setCandidate(candidates.at(-1));
@@ -304,16 +326,21 @@ async function mutate(action,payload,fields=[]){
   throw error;
  }
 }
-for(const panel of panels)$('nav-'+panel).onclick=()=>showPanel(panel);
+for(const panel of panels)$('nav-'+panel).onclick=handle(async()=>{
+ showPanel(panel);
+ if(panel==='history')await loadHistory();
+ if(panel==='review')await loadReview();
+});
 $('atlas-project').onchange=handle(()=>selectProject($('atlas-project').value));
 $('page-filter').oninput=filterPages;
 $('graph-page').onclick=handle(async()=>{if(!pageId||!selected)return;showPanel('graph');await graph.open(pageId);});
 $('ask-page').onclick=()=>{showPanel('ask');$('question').focus();};
-$('clarify-page').onclick=()=>{showPanel('review');$('clarification').focus();};
+$('clarify-page').onclick=handle(async()=>{showPanel('review');$('clarification').focus();await loadReview();});
 $('return-current').onclick=handle(async()=>{selected=ready;$('publication').value=ready;await loadPublication();});
 $('proposal-list').onchange=()=>{setCandidate($('proposal-list').value);resetReview();};
 $('candidate').oninput=resetReview;
 $('refresh').onclick=handle(refresh);
+$('publication').onfocus=handle(loadHistory);
 $('publication').onchange=handle(async()=>{selected=$('publication').value;await loadPublication();});
 $('compare').onclick=handle(async()=>{
  const scope=project,publication=selected,epoch=viewEpoch;

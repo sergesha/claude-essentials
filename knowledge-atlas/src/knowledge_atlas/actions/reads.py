@@ -26,7 +26,12 @@ def selected_reader(context):
     try:
         allowed = set()
         reader = AtlasReader(store, url, lambda: allowed, context.request.publication,
-                             as_known_at=context.request.as_known_at, verify_database=verify_database)
+                             as_known_at=context.request.as_known_at, verify_database=verify_database,
+                             ordinary=context.request.action not in ('history', 'diff'))
+        if reader.serving is not None:
+            allowed.update(reader.records)
+            allowed.update(reader.serving['historical_ids'])
+            return reader
         # The local owner can read retained history. Eligibility below narrows
         # retrieval, without erasing older provenance from the access policy.
         for publication in reader.chain:
@@ -57,6 +62,11 @@ def read_action(context):
                 normalized_filter=data.get('normalized_filter'))
         elif request.action == 'evidence.read':
             result = reader.retrieve_evidence(_record_id(data))
+            source_archive = data.get('source_archive', not data.get('expand'))
+            if type(source_archive) is not bool:
+                raise AtlasError('invalid_request', 'source_archive must be a boolean')
+            if result is not None and source_archive:
+                result = reader.inspect_source(result)
             if result is not None and data.get('expand'):
                 depth, limit = data.get('depth',1), data.get('limit',100)
                 if type(depth) is not int or not 0 <= depth <= 10 or type(limit) is not int or not 1 <= limit <= 1000:

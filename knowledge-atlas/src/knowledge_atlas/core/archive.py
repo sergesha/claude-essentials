@@ -23,6 +23,7 @@ from .vector_chunks import chunks_for
 from .decision_receipts import DECISIONS, decision_inventory
 from .composition import retain_child_publication
 from .embedding_provider import EmbeddingProvider, canonical, artifact_key, cache_artifact
+from .native_projection import NativeProjection
 
 
 ARCHIVE_FORMAT = 4
@@ -222,7 +223,8 @@ def _verify_archived_publication(store, publication, identity, profile, assets, 
     if committed_profile != profile or receipt['profile_id'] != profile['profile_id']:
         raise ValueError('archived publication profile mismatch')
     records = records_for(snapshot, receipt['content_commit'])
-    chunks = chunks_for(records, *assets)
+    searchable = [row for row in records if receipt.get('projection_scope') != 'knowledge' or row['kind'] != 'source']
+    chunks = chunks_for(searchable, *assets)
     expected = {hashlib.sha256(('title: none | text: ' + chunk['text']).encode()).hexdigest()
                 for chunk in chunks}
     artifacts = receipt.get('vector_artifacts')
@@ -497,7 +499,11 @@ def rebuild_projections(store, builder):
     if not chain:raise ValueError('no published history to rebuild')
     projections={}
     for publication,original in reversed(chain):
-        projected=builder.build(original['content_commit'])
+        if isinstance(builder, NativeProjection):
+            projected = builder.build(original['content_commit'],
+                                      knowledge_only=original.get('projection_scope') == 'knowledge')
+        else:
+            projected = builder.build(original['content_commit'])
         for field in ('profile_id','record_count','chunk_count','vector_artifacts'):
             if projected[field]!=original[field]:raise ValueError('rebuilt '+field+' differs from publication')
         projections[publication]=projected

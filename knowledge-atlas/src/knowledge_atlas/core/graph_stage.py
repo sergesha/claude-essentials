@@ -28,6 +28,61 @@ def key(kind,value):
     return kind+'-'+hashlib.sha256(value.encode()).hexdigest()[:24]
 
 
+def short_id(value):
+    return value.split('/data/')[-1]
+
+
+def graph_edges(records):
+    """Prepare graph edges and their lookup by either endpoint."""
+    payloads = {rid: json.loads(row['payload']) for rid, row in records.items()}
+    local_ids = {(p.get('package_id'), p['local_id']): rid for rid, p in payloads.items()
+                 if isinstance(p.get('local_id'), str)}
+    edges = []
+    by_endpoint = {}
+
+    def connect(edge):
+        left, right = edge['from'], edge['to']
+        if left not in records or right not in records:
+            return
+        for endpoint in dict.fromkeys((left, right)):
+            by_endpoint.setdefault(endpoint, []).append(len(edges))
+        edges.append(edge)
+
+    for rid in sorted(records):
+        row, payload = records[rid], payloads[rid]
+        for target in map(short_id, row.get('links', [])):
+            connect({'id': rid, 'from': rid, 'to': target, 'type': 'links',
+                     'representation': 'native_link'})
+        if row['status'] != 'accepted':
+            continue
+        if row['kind'] == 'attribute' and payload.get('status') == 'resolved' and 'subject' in row:
+            connect({'id': rid, 'from': short_id(row['subject']), 'to': rid,
+                     'type': payload['type_id'], 'representation': 'controlled_attribute',
+                     'value': payload['value'], 'phrase': payload['phrase'],
+                     'definition': payload['type_definition'],
+                     **{field: payload[field] for field in ('polarity', 'details', 'qualifiers', 'when', 'ended')
+                        if field in payload}})
+        if (row['kind'] == 'relation' and payload.get('status') == 'resolved'
+                and 'subject' in row and 'object' in row):
+            connect({'id': rid, 'from': short_id(row['subject']), 'to': short_id(row['object']),
+                     'type': payload['type_id'], 'representation': 'controlled_relation',
+                     'definition': payload['type_definition'],
+                     **{field: payload[field] for field in ('polarity', 'details', 'qualifiers', 'when', 'value', 'ended')
+                        if field in payload}})
+        if (payload.get('relation_type_definition', {}).get('id') == payload.get('type')
+                and all(isinstance(payload.get(field), str) and payload[field] for field in ('from', 'to', 'type'))):
+            def endpoint(ref):
+                return ref if ref.startswith('Record/') else local_ids.get((payload.get('package_id'), ref))
+
+            connect({'id': rid, 'from': endpoint(payload['from']), 'to': endpoint(payload['to']),
+                     'type': payload['type'], 'representation': 'retained_relation',
+                     'definition': payload['relation_type_definition'], 'polarity': payload.get('polarity', 'unknown'),
+                     **{field: payload[field] for field in (
+                         'conditions', 'qualifiers', 'valid_time', 'when', 'ended', 'value', 'details')
+                        if field in payload}})
+    return {'edges': edges, 'by_endpoint': by_endpoint}
+
+
 def normalized_graph_fields(row, package_id):
     """Derived fields for a reviewed qualified view, scoped to exact type meaning."""
     view=row.get('typed_view')
@@ -354,3 +409,29 @@ class GraphStage:
         if result['headers'].get('terminusdb-data-version')!='commit:'+commit:
             raise ValueError('served graph commit mismatch')
         return result['body']
+
+    def documents_by_id(self, commit, record_ids):
+        if not record_ids:
+            return []
+        result = self.call('GET', '/api/document/' + self.database + '/local/commit/' + commit,
+                           {'as_list': True, 'unfold': False, 'ids': sorted(record_ids)})
+        if result['headers'].get('terminusdb-data-version') != 'commit:' + commit:
+            raise ValueError('served graph commit mismatch')
+        return result['body']
+
+    def require_commit(self, commit):
+        result = self.call('HEAD', '/api/document/' + self.database + '/local/commit/' + commit)
+        if result['headers'].get('terminusdb-data-version') != 'commit:' + commit:
+            raise ValueError('served graph commit mismatch')
+
+    def chunk_headers(self, commit):
+        """Recover the prefilter for a legacy index without transferring text."""
+        result = self.call('POST', '/api/graphql/' + self.database + '/local/commit/' + commit,
+                           {'query': '{Chunk{key start end record{key}}}'})
+        body = result['body']
+        if result['headers'].get('terminusdb-data-version') != 'commit:' + commit:
+            raise ValueError('served graph commit mismatch')
+        if not isinstance(body, dict) or body.get('errors'):
+            raise ValueError('native chunk metadata query failed')
+        return [('Chunk/' + row['key'], 'Record/' + row['record']['key'],
+                 int(row['start']), int(row['end'])) for row in body['data']['Chunk']]

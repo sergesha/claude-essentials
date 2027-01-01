@@ -12,7 +12,7 @@ from .publication import Publications, StaleProposal, commit_files
 
 
 # These files can be written by later review, publication and knowledge operations.
-_RESERVED = {'.gitmodules', 'manifest.json', 'package.json', 'publication.json', 'review.json',
+_RESERVED = {'.gitmodules', 'manifest.json', 'package.json', 'publication.json', 'serving.json', 'review.json',
              'relations.json', 'knowledge-records.json', 'embedding-profile.json', 'proposal.json', 'atlas-decision.json'}
 
 
