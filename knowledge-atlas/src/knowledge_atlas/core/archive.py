@@ -255,20 +255,44 @@ def _staged_inventory(store, ready, paths, assets, cache):
         raise ValueError('archive READY mismatch')
     provider = EmbeddingProvider(assets[0], cache, 'http://127.0.0.1:1')
     receipts = {}
+    edges = {}
     with closing(provider.connect()) as db, db:
         def verify(owner, revision, identity):
-            receipts.setdefault(owner.root, {})[revision] = _verify_archived_publication(
+            receipt = _verify_archived_publication(
                 owner, revision, identity, provider.profile, assets, db)
+            receipts.setdefault(identity, {})[revision] = receipt
+            children = serving.read(owner, revision)['children']
+            edges[identity, revision] = [(pin['module']['package_id'], pin['module']['publication'])
+                                         for pin in children]
+            if receipt['previous_publication']:
+                edges[identity, revision].append((identity, receipt['previous_publication']))
         packages = _history_packages(store, ready, verify_publication=verify)
     if packages.keys() != paths.keys():
         raise ValueError('archive repository inventory mismatch')
+    atlas_owners = {identity: Publications(store.at_repository(paths[identity]))
+                    for identity, package in packages.items() if package['kind'] == 'atlas'}
+    # A verified parent publication can retain a detached child pin. Only
+    # READY history and edges from verified reachable publications grant this
+    # authority. Candidate or arbitrary archived refs never grant it.
+    pending = [(identity, head) for identity, owner in atlas_owners.items() if (head := owner.ready())]
+    admitted = {identity: set() for identity in atlas_owners}
+    while pending:
+        identity, publication = pending.pop()
+        if (identity, publication) not in edges:
+            raise ValueError('archived publication pin lacks verified evidence')
+        if publication not in admitted[identity]:
+            admitted[identity].add(publication)
+            pending.extend(edges[identity, publication])
+    root_id = package_identity(store.root, 'HEAD')
+    for identity, owner in atlas_owners.items():
+        owner.verify_archived_membership(receipts.get(identity, {}),
+                                         admitted[identity] if identity != root_id else ())
     decisions = {}
     for identity, package in packages.items():
         owner = store.at_repository(paths[identity])
         for wrapper, content in sorted(package['receipts']):
             retain_child_publication(owner, wrapper, content)
         if package['kind'] == 'atlas':
-            Publications(owner).verify_archived_membership(receipts.get(owner.root, {}))
             decisions[identity] = decision_inventory(owner)
     return decisions
 
@@ -295,6 +319,22 @@ def _merge_copy_decisions(repo, sources):
                 git(repo, 'fetch', str(source), oid)
             git(repo, 'update-ref', ref, oid)
             retained[ref] = oid
+
+
+def _stage_child_membership(owner, package):
+    """Copy only the advertised membership of exact included publications."""
+    publications = Publications(owner)
+    for wrapper, _ in sorted(package['receipts']):
+        ref = publications.published_refs + wrapper
+        if publications._ref_commit(ref) is not None:
+            publications.require_membership(wrapper)
+            continue
+        for path, oid in sorted(package['pins']):
+            if oid == wrapper and Publications(owner.at_repository(path))._ref_commit(ref) == wrapper:
+                git(owner.root, 'update-ref', ref, wrapper)
+                break
+        else:
+            raise ValueError('included publication lacks its exact published membership')
 
 
 def export_atlas(store, destination, *, tokenizer, formatter, root_locked=False):
@@ -349,6 +389,7 @@ def _export(store, destination, tokenizer, formatter, lock_atlas):
                 _merge_copy_decisions(repo, sorted(copies))
                 capture_control.merge_copies(repo, identity, sorted(copies))
             if package['kind'] == 'atlas':
+                _stage_child_membership(GitStore(work).at_repository(repo), package)
                 controls[identity] = capture_control.inventory(repo, identity)
             paths[identity] = repo
             name='root.bundle' if identity==root_id else str(index)+'.bundle'

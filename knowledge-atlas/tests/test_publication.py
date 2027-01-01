@@ -4,7 +4,7 @@ from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import unittest
-from acceptance_fixture import review_acceptance
+from acceptance_fixture import replace_publication_receipt, review_acceptance
 from knowledge_atlas.core.git_store import GitStore, git
 from knowledge_atlas.core.knowledge import propose_records
 from knowledge_atlas.core.publication import Publications, commit_files
@@ -175,12 +175,12 @@ class PublicationTests(unittest.TestCase):
         current = self.pub.publish(content, self.projection)
         receipt = self.pub.read(current)
         self.assertEqual(receipt['acceptance_channel'], 'mcp')
-        conflicting = commit_files(self.store.root, current, {'publication.json': {**receipt, 'acceptance_channel': 'viewer'}},
-                                   [content], 'Fixture: inconsistent attribution')
+        conflicting = replace_publication_receipt(self.pub, current, {**receipt, 'acceptance_channel': 'viewer'},
+                                                   'Fixture: inconsistent attribution')
         with self.assertRaisesRegex(ValueError, 'metadata disagrees'):
             self.pub.read(conflicting)
         del receipt['acceptance_channel']
-        legacy = commit_files(self.store.root, current, {'publication.json':receipt}, [content], 'Legacy receipt')
+        legacy = replace_publication_receipt(self.pub, current, receipt, 'Receipt missing its channel')
         with self.assertRaisesRegex(ValueError, 'channel|metadata'):
             self.pub.read(legacy)
 
@@ -248,7 +248,7 @@ class PublicationTests(unittest.TestCase):
             wrapper = self.pub.publish(content, self.projection)
         receipt = json.loads(git(self.store.root, 'show', wrapper + ':publication.json'))
         receipt['published_at'] = future
-        forged = commit_files(self.store.root, content, {'publication.json': receipt}, [content], 'Future clocks')
+        forged = replace_publication_receipt(self.pub, wrapper, receipt, 'Future clocks')
         with self.assertRaisesRegex(ValueError, 'future'):
             self.pub.read(forged)
 
@@ -256,13 +256,12 @@ class PublicationTests(unittest.TestCase):
         content = self.review()
         good = self.pub.publish(content, self.projection)
         receipt = {**self.pub.read(good), 'content_commit': self.candidate}
-        inconsistent = commit_files(self.store.root, self.candidate, {'publication.json': receipt},
-                                    [self.candidate], 'Fixture: inconsistent retained snapshot')
+        inconsistent = replace_publication_receipt(self.pub, good, receipt, 'Fixture: unaccepted snapshot')
+        git(self.store.root, 'update-ref', self.pub.published_refs + inconsistent, inconsistent)
         with self.assertRaisesRegex(ValueError, 'accepted content'):
             self.pub.read(inconsistent)
-        with patch.object(Publications, 'ready', return_value=inconsistent):
-            with self.assertRaisesRegex(ValueError, 'accepted content'):
-                AtlasReader(self.store, 'http://unused.invalid', set)
+        with self.assertRaisesRegex(ValueError, 'matching acceptance decision'):
+            AtlasReader(self.store, 'http://unused.invalid', set, publication=inconsistent)
 
     def test_publication_requires_direct_parent_named_in_the_review(self):
         content = self.review()

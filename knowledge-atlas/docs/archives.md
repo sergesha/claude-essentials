@@ -52,7 +52,10 @@ An export is a full-history backup. It can include additional child history,
 unpublished proposals and records beyond the selected parent publication.
 Every reviewed child inclusion carries its exact publication wrapper and content
 commit, including nested selections and earlier parent layouts. Child READY may
-have moved. Restore resolves these bindings by UUID inside the bundled repositories.
+have moved or be absent. Verified parent publications and their exact transitive
+pins authorize a detached child membership ref. Candidate history is retained
+for review. It grants no additional published memberships. Restore resolves
+these bindings by UUID inside the bundled repositories.
 Original project paths, submodule checkouts and remote access are unnecessary.
 A missing wrapper or a mismatch between its reviewed content, UUID and gitlink
 causes restore to fail before the destination becomes visible.

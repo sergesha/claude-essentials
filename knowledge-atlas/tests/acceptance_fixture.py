@@ -19,3 +19,20 @@ def review_acceptance(pubs, candidate, decision, profile):
     content = pubs.review(candidate, review, profile)
     _write_receipt(store, binding, accepted_content=content)
     return content
+
+
+def replace_publication_receipt(pubs, selected, receipt, message):
+    """Build a test wrapper with the selected serving tree and a changed receipt."""
+    from knowledge_atlas.core import serving
+    from knowledge_atlas.core.git_store import git
+    from knowledge_atlas.core.publication import _file_bytes, commit_files
+
+    state = serving.read(pubs.store, selected)
+    state['receipt'] = serving.compact_receipt(receipt)
+    encoded = _file_bytes(receipt)
+    state['publication_blob'] = git(pubs.store.root, 'hash-object', '--stdin', data=encoded)
+    content, previous = receipt['content_commit'], receipt['previous_publication']
+    parents = [previous, content] if previous else [content]
+    return commit_files(pubs.store.root, content, {
+        'publication.json': encoded, serving.FILENAME: state,
+    }, parents, message)

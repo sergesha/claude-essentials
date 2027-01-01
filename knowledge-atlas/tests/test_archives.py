@@ -6,7 +6,7 @@ from pathlib import Path
 import uuid
 import zipfile
 import pytest
-from acceptance_fixture import review_acceptance
+from acceptance_fixture import replace_publication_receipt, review_acceptance
 from knowledge_atlas.core.archive import export_atlas, restore_atlas
 from knowledge_atlas.core.git_store import GitStore, git
 from knowledge_atlas.core.publication import Publications
@@ -135,7 +135,10 @@ def test_restore_validates_published_membership_and_reviewed_knowledge(portable,
         for name in source.namelist():
             contents = {'root.bundle': raw, 'archive.json': json.dumps(manifest)}
             target.writestr(name, contents[name] if name in contents else source.read(name))
-    expected = 'differs from reviewed content' if damage == 'altered-knowledge' else 'refs disagree with the READY chain'
+    expected = {'outside-ready': 'refs disagree with the READY chain',
+                'wrong-target': 'membership points at a different version',
+                'missing': 'lacks its exact published membership',
+                'altered-knowledge': 'differs from reviewed content'}[damage]
     destination = tmp_path / 'restore'
     with pytest.raises(ValueError, match=expected):
         restore_atlas(corrupted, destination)
@@ -625,7 +628,8 @@ def test_restore_root_publication_owner(portable, tmp_path, monkeypatch, wrong_o
 
 
 @pytest.mark.parametrize('damage', ['unmarked-parent', 'missing-project-manifest', 'missing-receipt', 'missing-vectors', 'corrupt-vector', 'missing-one-vector',
-                                    'missing-child-inventory', 'forged-child-decision'])
+                                    'missing-child-inventory', 'forged-child-decision',
+                                    'substituted-child-decision-ref', 'unrelated-child-membership', 'candidate-only-child-membership'])
 def test_staged_child_history_is_verified(portable, tmp_path, damage):
     from knowledge_atlas.core.publication import commit_files
     from test_packages import layout, selection
@@ -652,6 +656,16 @@ def test_staged_child_history_is_verified(portable, tmp_path, damage):
             del entries[child_id]
         else:
             entries[child_id][0]['receipt']['actor'] = 'Substitution'
+    elif damage == 'substituted-child-decision-ref':
+        accepted = next(entry for entry in decision_inventory(child) if entry['receipt']['action'] == 'accept')
+        rejected = next(entry for entry in decision_inventory(child) if entry['receipt']['action'] == 'reject')
+        git(child.root, 'update-ref', accepted['ref'], rejected['commit'], accepted['commit'])
+    elif damage in ('unrelated-child-membership', 'candidate-only-child-membership'):
+        unrelated = commit_files(child.root, wrapper, {}, [content], 'Unrelated wrapper of the same review')
+        git(child.root, 'update-ref', '-d', child_pubs.ref, wrapper)
+        git(child.root, 'update-ref', child_pubs.published_refs + unrelated, unrelated)
+        if damage == 'candidate-only-child-membership':
+            layout(parent, selection(parent, child, unrelated))
     else:
         if damage == 'unmarked-parent':
             unmarked = commit_files(child.root, proposal, {'package.json':{'package_id':child_id}},
@@ -672,7 +686,7 @@ def test_staged_child_history_is_verified(portable, tmp_path, damage):
                 receipt['vector_artifacts'].popitem()
             else:
                 next(iter(receipt['vector_artifacts'].values()))['raw768'] = [0]
-            bad = commit_files(child.root, content, {'publication.json':receipt}, [content], 'Bad vectors')
+            bad = replace_publication_receipt(child_pubs, wrapper, receipt, 'Bad vectors')
         git(child.root, 'update-ref', 'refs/fixture/history', bad)
     changed = {}
     if damage not in ('missing-child-inventory', 'forged-child-decision'):
@@ -681,12 +695,23 @@ def test_staged_child_history_is_verified(portable, tmp_path, damage):
         git(child.root, 'bundle', 'create', str(bundle), '--all')
         changed[name] = bundle.read_bytes()
         inventory['sha256'][name] = hashlib.sha256(changed[name]).hexdigest()
+    if damage == 'candidate-only-child-membership':
+        bundle = tmp_path/'parent.bundle'
+        git(parent.root, 'bundle', 'create', str(bundle), '--all')
+        changed['root.bundle'] = bundle.read_bytes()
+        inventory['sha256']['root.bundle'] = hashlib.sha256(changed['root.bundle']).hexdigest()
     path = tmp_path/'changed.zip'
     with zipfile.ZipFile(original) as source, zipfile.ZipFile(path, 'w') as target:
         for name in source.namelist():
             target.writestr(name, json.dumps(inventory) if name == 'archive.json' else changed.get(name, source.read(name)))
     original_bytes = path.read_bytes()
-    with pytest.raises(ValueError):
+    expected_error = {'unrelated-child-membership': 'refs disagree with the READY chain',
+                      'candidate-only-child-membership': 'refs disagree with the READY chain',
+                      'missing-vectors': 'incomplete archived vector evidence',
+                      'missing-one-vector': 'incomplete archived vector evidence',
+                      'corrupt-vector': '768D vectors',
+                      'substituted-child-decision-ref': 'matching acceptance decision'}.get(damage)
+    with pytest.raises(ValueError, match=expected_error):
         restore_atlas(path, tmp_path/'restored')
     assert not (tmp_path/'restored').exists()
     assert path.read_bytes() == original_bytes
@@ -737,8 +762,8 @@ def test_invalid_projection_receipts_rejected_before_archive_exposure(portable, 
     inventory = archive(portable, original)
     receipt = pubs.read(selected)
     content = receipt['content_commit']
-    bad = commit_files(owner.root, content, {'publication.json':{**receipt, **fields}},
-                       [content], 'Inconsistent projection receipt')
+    bad = replace_publication_receipt(pubs, selected, {**receipt, **fields}, 'Inconsistent projection receipt')
+    git(owner.root, 'update-ref', pubs.published_refs + bad, bad)
     if location == 'ready':
         git(root.root, 'update-ref', pubs.ref, bad, selected)
         inventory['ready'] = bad

@@ -212,8 +212,8 @@ class Publications:
         serving.verify_child_decisions(self.store, state['children'])
         return state
 
-    def verify_archived_membership(self, receipts):
-        """Check imported local membership against the verified READY chain."""
+    def verify_archived_membership(self, receipts, included=()):
+        """Check local refs against READY and independently verified parent pins."""
         root = self.store.root
         current = self.ready()
         members = {}
@@ -229,8 +229,9 @@ class Publications:
             if len(fields) != 2 or not fields[0].startswith(self.published_refs):
                 raise ValueError('invalid archived publication membership ref')
             actual[fields[0].removeprefix(self.published_refs)] = fields[1]
-        if members != actual:
-            raise ValueError('archived published membership refs disagree with the READY chain')
+        if (any(key != value for key, value in actual.items()) or not members.keys() <= actual.keys()
+                or not actual.keys() <= members.keys() | set(included)):
+            raise ValueError('archived published membership refs disagree with the READY chain and included publications')
 
     @staticmethod
     def _require_ready_projection(receipt, content):
