@@ -134,7 +134,7 @@ def state(client, path, identity, graph_url):
             'documents_sha256': hashlib.sha256(json.dumps(documents, sort_keys=True).encode()).hexdigest()}
 
 
-async def mcp_projects(config_path, expected, retained=()):
+async def mcp_projects(config_path, expected):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
@@ -153,17 +153,13 @@ async def mcp_projects(config_path, expected, retained=()):
                 assert not opened.is_error, opened.structured_content
                 assert opened.structured_content['data']['atlas_id'] == atlas_id
                 assert opened.structured_content['publication'] == publication
-            selections = [(atlas_id, publication, {}) for atlas_id, publication in expected.items()]
-            selections.extend((atlas_id, publication, {'publication': publication})
-                              for atlas_id, publication in retained)
-            for atlas_id, publication, selector in selections:
                 pages = await session.call_tool('atlas_wiki_pages', {'atlas_id': atlas_id,
-                    **selector, 'payload': {}})
+                    'payload': {}})
                 assert not pages.is_error, pages.structured_content
                 assert pages.structured_content['publication'] == publication
                 page_id = pages.structured_content['data']['pages'][0]['id']
                 page = await session.call_tool('atlas_wiki_read', {'atlas_id': atlas_id,
-                    **selector, 'payload': {'page_id': page_id}})
+                    'payload': {'page_id': page_id}})
                 assert not page.is_error, page.structured_content
                 assert page.structured_content['publication'] == publication
                 assert page.structured_content['data']['page']['content']
@@ -172,6 +168,35 @@ async def mcp_projects(config_path, expected, retained=()):
             listed_again = await session.call_tool('atlas_atlas_list', {'payload': {}})
             assert listed_again.structured_content == listed.structured_content
             return rows
+
+
+async def mcp_cold_wiki(config_path, atlas_id, selected, archive_paths):
+    """Make the first ordinary reads on a fresh service and MCP connection."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    assert all(not path.exists() for path in archive_paths)
+    params = StdioServerParameters(command=sys.executable,
+        args=['-m', 'knowledge_atlas.cli', 'mcp', '--config', str(config_path)], env=dict(os.environ))
+    async with stdio_client(params) as (reader, writer):
+        async with ClientSession(reader, writer) as session:
+            await session.initialize()
+            opened = await session.call_tool('atlas_atlas_open', {'atlas_id': atlas_id, 'payload': {}})
+            assert not opened.is_error, opened.structured_content
+            ready = opened.structured_content['publication']
+            expected = selected or ready
+            request = {'atlas_id': atlas_id, 'payload': {}}
+            if selected is not None:
+                request['publication'] = selected
+            pages = await session.call_tool('atlas_wiki_pages', request)
+            assert not pages.is_error and pages.structured_content['publication'] == expected, pages.structured_content
+            page_id = pages.structured_content['data']['pages'][0]['id']
+            page = await session.call_tool('atlas_wiki_read', {**request, 'payload': {'page_id': page_id}})
+            assert not page.is_error and page.structured_content['publication'] == expected, page.structured_content
+            assert page.structured_content['data']['page']['content']
+            return {'ready': ready, 'first_wiki_request': request, 'pages_publication': pages.structured_content['publication'],
+                    'page_publication': page.structured_content['publication'], 'page_id': page_id,
+                    'unavailable_archive_roots': len(archive_paths)}
 
 
 def search(client, identity, query, publication=None):
@@ -312,14 +337,22 @@ def test_production_two_projects_independent_and_restart(runtime_configuration, 
                 assert search(client, a, 'willow')['hits']
                 assert search(client, composite, 'juniper')['hits']
                 assert search(client, composite, 'willow')['hits'] == []
-                b_store = GitStore(paths[1])
-                b_content = after[1]['content_commit']
-                b_module = b_store.read(b_content)['manifest']['modules']['sources']
-                b_archive = b_store.module_path(b_store.root, b_module)
-                b_archive.rename(b_archive.with_name(b_archive.name + '-offline'))
-                asyncio.run(mcp_projects(config_path, {a: a2, b: b0, composite: c1}, retained=[(a, a1)]))
+            a_store = GitStore(paths[0])
+            archive_paths = set()
+            for content in (before_restart[0]['content_commit'], after[0]['content_commit']):
+                module = a_store.read(content)['manifest']['modules']['sources']
+                archive_paths.add(a_store.module_path(a_store.root, module))
+            for archive in archive_paths:
+                archive.rename(archive.with_name(archive.name + '-offline'))
+
+            cold_wiki = []
+            for selected in (None, a1):
+                with stack():
+                    cold_wiki.append(asyncio.run(mcp_cold_wiki(config_path, a, selected, archive_paths)))
+            assert cold_wiki[0]['pages_publication'] == a2
+            assert cold_wiki[1]['pages_publication'] == a1
             (tmp_path / 'multi-project.json').write_text(json.dumps({
                 'version': __version__, 'packaged_supervisor': packaged, 'projects': listed,
                 'initial': before, 'before_restart': before_restart, 'after_restart': after,
-                'historical_composite': c0, 'stale_operation': stale.operation_id,
+                'cold_wiki': cold_wiki, 'historical_composite': c0, 'stale_operation': stale.operation_id,
                 'queue_observation': seen, 'restart_operation': queued.operation_id}, indent=2))
