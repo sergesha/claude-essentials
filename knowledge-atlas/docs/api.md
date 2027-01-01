@@ -419,6 +419,9 @@ identify the previous publication and the reviewed content. It also checks that
 the accepted content descends directly from the candidate named in the review
 and that the publication metadata agrees with that review. A publication that points to a
 pending candidate fails this check, including during archive restore.
+Publication, explicit history and comparison, time-based selection and archive
+restore verify chronological acceptance order. Ordinary READY and exact-pin
+reads verify the selected acceptance without opening preceding publications.
 
 `question.ask` returns `coverage` as `answered`, `partial` or `insufficient`. Insufficient
 coverage returns `status: insufficient_evidence` even when retrieval found records.

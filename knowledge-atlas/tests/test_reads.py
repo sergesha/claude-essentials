@@ -388,6 +388,34 @@ def test_selected_reads_reject_a_missing_acceptance_decision(published, action):
         read_action(read_context(published, action, {}, publication=publication))
 
 
+def test_ordinary_read_requires_direct_reviewed_candidate_parent(published, monkeypatch):
+    from acceptance_fixture import replace_publication_receipt
+    from knowledge_atlas.core.decision_receipts import decision_inventory
+    from knowledge_atlas.core.git_store import git
+    from knowledge_atlas.core.publication import commit_files
+
+    store, publication, content = published[:3]
+    pubs = Publications(store)
+    entry, = decision_inventory(store)
+    candidate = entry['receipt']['candidate']
+    copied = commit_files(store.root, content, {}, [content], 'Wrong parent for accepted content')
+    rebound = commit_files(store.root, candidate, {
+        'atlas-decision.json': {**entry['receipt'], 'accepted_content': copied},
+    }, [candidate, copied], 'Decision matching the wrong accepted commit')
+    wrapper = replace_publication_receipt(pubs, publication,
+        {**pubs.read(publication), 'content_commit': copied}, 'Publish wrong accepted commit')
+    git(store.root, 'update-ref', entry['ref'], rebound, entry['commit'])
+    git(store.root, 'update-ref', pubs.published_refs + wrapper, wrapper)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail('ordinary acceptance verification must use the selected commit metadata')
+
+    monkeypatch.setattr(GitStore, 'read', forbidden)
+    monkeypatch.setattr(Publications, 'read', forbidden)
+    with pytest.raises(AtlasError, match='publication_unavailable.*descend directly from the reviewed candidate'):
+        read_action(read_context(published, 'wiki.pages', {}, publication=wrapper))
+
+
 def test_history_refuses_retired_effective_acceptance_time(published):
     from acceptance_fixture import replace_publication_receipt
     from knowledge_atlas.core.git_store import git

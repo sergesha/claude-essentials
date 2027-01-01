@@ -200,13 +200,16 @@ class PublicationTests(unittest.TestCase):
         second = self.pub.publish(equal, receipt)
         reader = lambda **kw: AtlasReader(self.store, 'http://unused.invalid', set, **kw)
         self.assertEqual(reader(as_known_at='2026-11-10T00:00:00Z').publication, second)
-        # The pre-monotonicity format can contain genuine, out-of-order reviews.
+        # Simulate bypassing the writer's ordering checks with a current-format receipt.
         with patch.object(Publications, '_check_acceptance_time'):
             content = self.review(second, candidate=self.next_candidate(second), when=before)
             broken = self.pub.publish(content, receipt)
-        for selector in ({'as_known_at': before}, {'publication': broken}, {}):
+        for selector in ({'as_known_at': before}, {'publication': broken, 'ordinary': False}, {'ordinary': False}):
             with self.assertRaisesRegex(ValueError, 'precedes'):
                 reader(**selector)
+        with patch.object(Publications, 'read', side_effect=AssertionError('ordinary read opened publication history')):
+            self.assertEqual(reader(publication=broken).publication, broken)
+            self.assertEqual(reader().publication, broken)
         self.assertEqual(self.pub.ready(), broken)
 
     def test_future_acceptance_rejected_before_review_and_projection(self):

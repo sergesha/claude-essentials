@@ -88,6 +88,7 @@ def _matches_review(receipt, review):
 
 
 def matching_decision_receipt(store, publication):
+    """Check acceptance evidence and the reviewed candidate's direct parent link."""
     if publication is None:
         return False
     content = publication['content_commit']
@@ -100,13 +101,16 @@ def matching_decision_receipt(store, publication):
         if len(entries) != 1:
             return False
         receipt = entries[0]['receipt']
-        return (_matches_review(receipt, review) and receipt['accepted_content'] == content
-                and receipt['base_publication'] == publication['previous_publication']
-                and receipt['decided_at'] == publication['accepted_at']
-                and receipt['kind'] == publication['acceptance_kind']
-                and receipt['attribution_channel'] == publication['acceptance_channel'])
+        matches = (_matches_review(receipt, review) and receipt['accepted_content'] == content
+                   and receipt['base_publication'] == publication['previous_publication']
+                   and receipt['decided_at'] == publication['accepted_at']
+                   and receipt['kind'] == publication['acceptance_kind']
+                   and receipt['attribution_channel'] == publication['acceptance_channel'])
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
+    if matches and commit_parents(store.root, content) != [review['candidate_commit']]:
+        raise ValueError('accepted content does not descend directly from the reviewed candidate')
+    return matches
 
 
 def review_inventory(store):

@@ -192,6 +192,38 @@ def test_reject_unsupported_format_before_restore(tmp_path, manifest):
     assert path.read_bytes() == original
 
 
+def test_restore_rejects_out_of_order_acceptance_in_current_format(portable, tmp_path, monkeypatch):
+    store, _, _, first, profile, projection = portable
+    original = tmp_path / 'original.zip'
+    manifest = archive(portable, original)
+    pubs = Publications(store)
+    content = pubs.read(first)['content_commit']
+    proposal = propose_records(store, content, [], actor='Fixture', method='Review',
+        reason='Test ordering at restore', recorded_at='2026-11-13T02:00:00Z', base_publication=first)
+    with monkeypatch.context() as bypass:
+        bypass.setattr(Publications, '_check_acceptance_time', lambda *_: None)
+        accepted = review_acceptance(pubs, proposal, {'decision': 'accept', 'kind': 'synthetic',
+            'actor': 'Fixture', 'reason': 'Out of order acceptance',
+            'accepted_at': '2026-11-13T00:59:59Z', 'base_publication': first}, profile)
+        manifest['ready'] = pubs.publish(accepted, projection)
+
+    bundle = tmp_path / 'root.bundle'
+    git(store.root, 'bundle', 'create', str(bundle), '--all')
+    data = bundle.read_bytes()
+    manifest['sha256']['root.bundle'] = hashlib.sha256(data).hexdigest()
+    manifest['decisions']['entries'][manifest['root_package_id']] = decision_inventory(store)
+    corrupted = tmp_path / 'unordered.zip'
+    with zipfile.ZipFile(original) as before, zipfile.ZipFile(corrupted, 'w') as after:
+        replacements = {'archive.json': json.dumps(manifest), 'root.bundle': data}
+        for name in before.namelist():
+            after.writestr(name, replacements[name] if name in replacements else before.read(name))
+
+    destination = tmp_path / 'restore'
+    with pytest.raises(ValueError, match='accepted_at precedes the base publication'):
+        restore_atlas(corrupted, destination)
+    assert not destination.exists()
+
+
 def test_restore_refuses_existing_destination(portable,tmp_path):
     path=tmp_path/'atlas.zip';archive(portable,path)
     destination=tmp_path/'existing';destination.mkdir();(destination/'keep').write_text('retained')
