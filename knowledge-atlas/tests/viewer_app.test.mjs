@@ -227,6 +227,37 @@ test('same-name projects show their UUIDs and switch from historical A to B READ
  ]);
 });
 
+for(const decision of ['accept','reject'])test('open Review refreshes the proposal list after '+decision,async()=>{
+ let completed=false;
+ const a=atlasFixture({onRequest:(action,body)=>{
+  if(action==='atlas.status')return response({publication:aReady,data:{
+   candidates:completed?['proposal-a','proposal-other']:['proposal-a'],
+   candidate_statuses:{'proposal-a':completed?(decision==='accept'?'accepted':'rejected'):'pending_review'},
+  }});
+  if(action==='candidate.inspect')return response({publication:aReady,data:{
+   before:{},snapshot:{},unresolved:[],type_questions:[],
+  }});
+  if(action==='candidate.decide'){
+   assert.equal(body.payload.action,decision);
+   completed=true;
+   return response({operation_id:'decision',state:'succeeded',result:{
+    publication:aReady,data:{status:decision==='accept'?'published':'rejected'},
+   }});
+  }
+ }});
+ await turn();
+ await a.get('nav-review').onclick();
+ await a.get('inspect').onclick();
+ assert.match(a.get('proposal-list').children[1].textContent,/pending_review/);
+ a.get('actor').value='Fixture';
+ a.get('reason').value='Review the selected proposal';
+ await a.get(decision).onclick();
+ assert.equal(a.get('panel-review').hidden,false);
+ assert.match(a.get('proposal-list').children[1].textContent,decision==='accept'?/accepted/:/rejected/);
+ assert.equal(a.get('proposal-list').children.length,3);
+ assert.equal(a.get(decision).disabled,true);
+});
+
 test('switching to an unpublished project clears previously displayed records and controls',async()=>{
  const a=atlasFixture({bPublication:null});
  await turn();

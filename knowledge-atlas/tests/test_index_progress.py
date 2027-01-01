@@ -307,6 +307,45 @@ def test_resume_verified_target_never_writes_again(builder, tmp_path, point):
         assert events and all(e['maximum'] == 100 for e in events)
 
 
+@pytest.mark.parametrize(('phase', 'already_ready'), [
+    ('materialized', True), ('waiting', False), ('dispatching', False), ('dispatching', True),
+])
+@pytest.mark.parametrize('compatible', [True, False])
+def test_resume_legacy_source_projection_checks_it_without_reindexing(
+        builder, tmp_path, monkeypatch, phase, already_ready, compatible):
+    import json
+    from knowledge_atlas.core.projection_checkpoint import ProjectionCheckpoint
+    from knowledge_atlas.core.serving import source_metadata
+
+    builder.operation_root = tmp_path / 'operation'
+    builder.graph.url = 'http://127.0.0.1:8123'
+    builder.graph.clock.now = 330 if already_ready else 1
+    builder.resuming = True
+    directory = builder.operation_root / 'projection'
+    directory.mkdir(parents=True)
+    state = {
+        'phase': phase, 'target': 'B', 'maximum': 100 if phase == 'waiting' else None,
+        'binding': {'content': 'accepted', 'atlas': None, 'endpoint': builder.graph.url,
+                    'database': builder.graph.database, 'profile': 'test', 'base': None,
+                    'operation': 'operation'},
+    }
+    (directory / 'checkpoint.json').write_text(json.dumps({
+        'state': state, 'digest': ProjectionCheckpoint.digest(state),
+    }))
+    source = {'@type': 'Record', '@id': 'Record/source-one', 'key': 'source-one', 'kind': 'source',
+              'text': 'Original text', 'payload': '{"content":"Original text"}', 'links': []}
+    monkeypatch.setattr(projection, 'records_for', lambda *_: [source])
+    builder.graph.documents = lambda _: [source if compatible else source_metadata(source)]
+    if compatible:
+        receipt = builder.build('accepted')
+        assert receipt['ready'] and receipt['graph_commit'] == 'B'
+        assert 'projection_scope' not in receipt
+    else:
+        with pytest.raises(ValueError, match='graph records do not match'):
+            builder.build('accepted')
+    assert builder.graph.writes == []
+
+
 def test_lost_replacement_receipt_cannot_be_replayed(builder, tmp_path):
     builder.operation_root = tmp_path / 'operation'
     builder.operation_root.mkdir()

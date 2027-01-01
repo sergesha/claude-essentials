@@ -83,6 +83,8 @@ def acceptance_instant(receipt):
 class Publications:
     ref = 'refs/heads/ready'
     published_refs = 'refs/knowledge-atlas/published/'
+    prepared_refs = 'refs/knowledge-atlas/prepared/'
+    prepared_through = 'refs/knowledge-atlas/prepared-through'
 
     def __init__(self, store):
         self.store = store
@@ -165,17 +167,38 @@ class Publications:
         if self._read_receipt(publication, wrapper)['content_commit'] != content_commit:
             raise ValueError('child publication/content mismatch')
 
+    def _ref_commit(self, ref):
+        root = self.store.root
+        rows = git(root, 'for-each-ref', '--format=%(refname) %(objectname) %(symref)', ref)
+        for row in rows.splitlines():
+            fields = row.split()
+            if fields[0] == ref:
+                if len(fields) != 2:
+                    raise ValueError('prepared publication references must be direct')
+                return fields[1]
+        return None
+
     def serving_state(self, publication):
-        """Select an independently verifiable version registered at publication."""
+        """Select an independently verifiable published or prepared version."""
         if not isinstance(publication, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', publication):
             raise ValueError('exact publication required')
         root = self.store.root
-        ref = self.published_refs + publication
-        if git(root, 'for-each-ref', '--format=%(refname) %(objectname) %(symref)', ref) != ref + ' ' + publication:
-            if git(root, 'ls-tree', '--name-only', publication, serving.FILENAME):
+        member = self._ref_commit(self.published_refs + publication)
+        if member is not None:
+            if member != publication:
+                raise ValueError('publication membership points at a different version')
+            state_revision = publication
+        else:
+            state_revision = self._ref_commit(self.prepared_refs + publication)
+            if state_revision is not None:
+                if commit_parents(root, state_revision) != [publication]:
+                    raise ValueError('prepared knowledge points at a different publication')
+            elif (self._ref_commit(self.prepared_through) is not None
+                  or git(root, 'ls-tree', '--name-only', publication, serving.FILENAME)):
                 raise ValueError('publication lacks its exact published membership')
-            return None  # Pre-existing publication format, validated by the legacy reader.
-        state = serving.read(self.store, publication)
+            else:
+                return None  # Legacy projects remain readable until explicitly prepared.
+        state = serving.read(self.store, state_revision)
         receipt = state['receipt']
         content, previous = receipt['content_commit'], receipt['previous_publication']
         if commit_parents(root, publication) != ([previous, content] if previous else [content]):
@@ -189,6 +212,90 @@ class Publications:
             raise ValueError('publication lacks its matching acceptance decision')
         serving.verify_child_decisions(self.store, state['children'])
         return state
+
+    def prepare_legacy_reads(self):
+        """Validate retained publications and publish their serving data without changing IDs."""
+        ready = self.ready()
+        if ready is None:
+            return {'publication': None, 'prepared': 0}
+        root = self.store.root
+        previous_marker = self._ref_commit(self.prepared_through)
+        edits = [f'verify {self.ref} {ready}']
+        seen = set()
+        current = ready
+        prepared = 0
+        while current:
+            if current in seen:
+                raise ValueError('publication history cycle')
+            seen.add(current)
+            receipt = self.read(current)
+            member = self._ref_commit(self.published_refs + current)
+            prepared_ref = self.prepared_refs + current
+            if member is not None or self._ref_commit(prepared_ref) is not None:
+                self.serving_state(current)
+            else:
+                if git(root, 'ls-tree', '--name-only', current, serving.FILENAME):
+                    raise ValueError('publication lacks its exact published membership')
+                content = receipt['content_commit']
+                snapshot = self.store.read(content)
+                state = serving.prepare(self, snapshot, receipt, serving.receipt_blob(self.store, current))
+                revision = commit_files(root, content, {serving.FILENAME: state}, [current],
+                                        'Prepare retained publication for direct Knowledge Atlas reads')
+                edits.append(f'create {prepared_ref} {revision}')
+                prepared += 1
+            current = receipt['previous_publication']
+        if prepared or previous_marker != ready:
+            edits.append(f'update {self.prepared_through} {ready} {previous_marker or "0" * len(ready)}')
+            git(root, 'update-ref', '--stdin', data=('\n'.join(edits) + '\n').encode())
+        serving.index_legacy_overrides(self.store)
+        return {'publication': ready, 'prepared': prepared}
+
+    def verify_archived_membership(self, receipts):
+        """Check imported local membership against the verified READY chain."""
+        root = self.store.root
+
+        def refs(prefix):
+            rows = git(root, 'for-each-ref', '--format=%(refname) %(objectname) %(symref)', prefix)
+            values = {}
+            for row in rows.splitlines():
+                fields = row.split()
+                if len(fields) != 2 or not fields[0].startswith(prefix):
+                    raise ValueError('invalid archived publication membership ref')
+                values[fields[0].removeprefix(prefix)] = fields[1]
+            return values
+
+        current = self.ready()
+        marker = self._ref_commit(self.prepared_through)
+        chain = set()
+        embedded = {}
+        required_prepared = set()
+        past_marker = False
+        while current:
+            if current in chain or current not in receipts:
+                raise ValueError('invalid archived READY publication chain')
+            chain.add(current)
+            past_marker = past_marker or current == marker
+            if git(root, 'ls-tree', '--name-only', current, serving.FILENAME):
+                embedded[current] = current
+            elif past_marker:
+                required_prepared.add(current)
+            current = receipts[current]['previous_publication']
+        if refs(self.published_refs) != embedded:
+            raise ValueError('archived published membership refs disagree with the READY chain')
+        if marker is not None and marker not in chain:
+            raise ValueError('archived preparation marker is outside the READY chain')
+        prepared = refs(self.prepared_refs)
+        if not required_prepared.issubset(prepared) or not prepared.keys() <= chain - embedded.keys():
+            raise ValueError('archived prepared membership refs disagree with the READY chain')
+        for publication, revision in prepared.items():
+            if commit_parents(root, revision) != [publication]:
+                raise ValueError('archived prepared ref points at a different publication')
+            receipt = receipts[publication]
+            snapshot = self.store.read(receipt['content_commit'])
+            if serving.read(self.store, revision) != serving.prepare(
+                    self, snapshot, receipt, serving.receipt_blob(self.store, publication)):
+                raise ValueError('archived prepared knowledge differs from reviewed content')
+        return bool(chain - embedded.keys() - prepared.keys())
 
     @staticmethod
     def _require_ready_projection(receipt, content):

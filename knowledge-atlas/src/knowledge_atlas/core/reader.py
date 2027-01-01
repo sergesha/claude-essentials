@@ -9,19 +9,14 @@ from .applicability import assess, instant
 from .graph_stage import GraphStage, graph_edges, records_for, short_id
 from .publication import Publications, acceptance_instant
 from .decision_receipts import matching_decision_receipt
+from .serving import projection_override
 
 
 def projection_receipt(store, publication, receipt):
     """Apply a verified local rebuild to the selected Git publication."""
-    rebuilt_path = store.base / 'rebuilt-projections.json'
-    if not rebuilt_path.exists():
+    rebuilt = projection_override(store, publication)
+    if rebuilt is None:
         return dict(receipt)
-    rebuilt_map = json.loads(rebuilt_path.read_text())
-    if not isinstance(rebuilt_map, dict):
-        raise ValueError('invalid rebuilt projection inventory')
-    if publication not in rebuilt_map:
-        return dict(receipt)
-    rebuilt = rebuilt_map[publication]
     if (not isinstance(rebuilt, dict) or rebuilt.get('content_commit') != receipt['content_commit']
             or rebuilt.get('profile_id') != receipt['profile_id']
             or rebuilt.get('ready') is not True or not rebuilt.get('graph_commit')
@@ -156,16 +151,25 @@ class AtlasReader:
             raise ValueError('supported search purpose required')
         serving = getattr(self, 'serving', None)
         allowed = self._visible(self.records, eligible)
+        archived = {}
+        archive_unavailable = False
         if serving is not None:
-            allowed = {rid for rid in allowed if self.records[rid]['kind'] != 'source'}
+            sources = {rid for rid in allowed if self.records[rid]['kind'] == 'source'}
+            allowed -= sources
+            if ranked and eligible is not None and sources and self.receipt.get('projection_scope') != 'knowledge':
+                archived = self._archive_sources(sources)
+                archive_unavailable = archived.keys() != sources
+                allowed.update(archived)
         if purpose == 'recommendation':
             allowed = {rid for rid in allowed if self.records[rid]['kind'] != 'judgment'
                        or (self.records[rid]['status'] == 'accepted'
                            and json.loads(self.records[rid]['payload']).get('adoption', 'adopted') == 'adopted')}
         base = {'publication_commit': self.publication, 'acceptance_kind': self.receipt['acceptance_kind'],
                 'interpretation': 'retrieval_only', 'purpose': purpose, 'score_type': 'ranking', 'hits': []}
+        if archive_unavailable:
+            base['source_archive'] = 'unavailable'
         if not allowed:
-            return {**base, 'status': 'no_eligible_records'}
+            return {**base, 'status': 'source_archive_unavailable' if archive_unavailable else 'no_eligible_records'}
         try:
             if predicate is not None:
                 expected={rid for rid,record in self.records.items() if normalized_matches(record,predicate)}
@@ -191,12 +195,13 @@ class AtlasReader:
             # Native HTTP permits at most 1000 results per page. Keep the
             # complete prefilter and selected commit across offset pages;
             # repeated chunks must not consume the record-level result count.
+            chunk_ids = sorted(chunks)
             hits = [];seen = set();offset = 0
             passages = set()
             while offset < len(chunks):
                 page_count = min(1000 if serving is None else max(32, count), len(chunks) - offset)
                 body = {'q': query, 'mode': mode, 'start': offset, 'count': page_count,
-                        'doc_id': sorted(chunks), 'exact_commit': True}
+                        'doc_id': chunk_ids, 'exact_commit': True}
                 response = self.graph.call('POST', '/api/search/' + self.graph.database + '/local/commit/' + self.receipt['graph_commit'], body)
                 self.graph.trace[-1]['request_body'] = body
                 if response['headers'].get('terminusdb-data-version') != 'commit:' + self.receipt['graph_commit']:
@@ -210,7 +215,7 @@ class AtlasReader:
                     if rid in seen:
                         continue
                     seen.add(rid)
-                    record = self.records[rid]
+                    record = archived.get(rid, self.records[rid])
                     if distinct_passages and record['kind'] in ('statement', 'relation', 'attribute'):
                         payload = json.loads(record['payload'])
                         wiki_page, quote = payload.get('wiki_page'), payload.get('quote')
@@ -240,17 +245,21 @@ class AtlasReader:
         record = result['record']
         if record['kind'] != 'source' or self.serving is None:
             return result
+        archived = self._archive_sources({record['@id']})
+        if record['@id'] not in archived:
+            return {**result, 'source_archive': 'unavailable'}
+        return {**result, 'record': archived[record['@id']], 'source_archive': 'available'}
+
+    def _archive_sources(self, source_ids):
         from .serving import source_metadata
 
         content = self.receipt['content_commit']
         try:
             snapshot = self.store.read(content)
-            archived = next(row for row in records_for(snapshot, content) if row['@id'] == record['@id'])
-            if source_metadata(archived) != record:
-                raise ValueError('archival source metadata differs from the publication')
-        except (KeyError, OSError, StopIteration, ValueError):
-            return {**result, 'source_archive': 'unavailable'}
-        return {**result, 'record': archived, 'source_archive': 'available'}
+            return {row['@id']: row for row in records_for(snapshot, content)
+                    if row['@id'] in source_ids and source_metadata(row) == self.records[row['@id']]}
+        except (KeyError, OSError, ValueError):
+            return {}
 
     def answer(self, record_id, context, *, valid_at=None):
         visible = self._visible(self.records)

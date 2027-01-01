@@ -69,14 +69,15 @@ def graph_edges(records):
                      'definition': payload['type_definition'],
                      **{field: payload[field] for field in ('polarity', 'details', 'qualifiers', 'when', 'value', 'ended')
                         if field in payload}})
-        if (payload.get('relation_type_definition', {}).get('id') == payload.get('type')
+        definition = payload.get('relation_type_definition')
+        if (isinstance(definition, dict) and definition.get('id') == payload.get('type')
                 and all(isinstance(payload.get(field), str) and payload[field] for field in ('from', 'to', 'type'))):
             def endpoint(ref):
                 return ref if ref.startswith('Record/') else local_ids.get((payload.get('package_id'), ref))
 
             connect({'id': rid, 'from': endpoint(payload['from']), 'to': endpoint(payload['to']),
                      'type': payload['type'], 'representation': 'retained_relation',
-                     'definition': payload['relation_type_definition'], 'polarity': payload.get('polarity', 'unknown'),
+                     'definition': definition, 'polarity': payload.get('polarity', 'unknown'),
                      **{field: payload[field] for field in (
                          'conditions', 'qualifiers', 'valid_time', 'when', 'ended', 'value', 'details')
                         if field in payload}})
@@ -152,10 +153,10 @@ def _local_records(snapshot,commit):
         # Upstream returns source_id/target_id for native reference edges.
         src=native_ids[edge['source_id']];target=native_ids[edge['target_id']]
         by_id[src]['links'].append(target)
-    for entity in extract['entities']:
+    for entity in extract.get('entities') or ():
         k=key('entity',entity['name']);entities[entity['name']]='Record/'+k
         record(k,'entity',entity['name']+' ('+entity['kind']+')',entity)
-    for index,statement in enumerate(extract['statements']):
+    for index,statement in enumerate(extract.get('statements') or ()):
         quoted=statement.get('quote') or ''
         origin=statement.get('wiki_page')
         if origin is not None and origin not in wiki_pages:raise ValueError('Unknown Wiki page origin: '+str(origin))

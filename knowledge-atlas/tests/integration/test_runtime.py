@@ -69,7 +69,9 @@ def test_native_historical_projection_and_eligible_top_k(native_graph, tmp_path)
     script = "import json,runpy,sys; from pathlib import Path; runpy.run_path(sys.argv[1])['_check_native_projection'](json.loads(sys.argv[2]),Path(sys.argv[3]))"
     result = subprocess.run([str(native_graph['runtime']/'python/bin/python'), '-c', script,
         str(Path(__file__).resolve()), json.dumps(config),str(tmp_path)],
-        env={**os.environ,'PYTHONPATH':str(Path(__file__).resolve().parents[2]/'src')},capture_output=True,text=True)
+        env={**os.environ,'PYTHONPATH':os.pathsep.join(filter(None, (
+            str(Path(__file__).resolve().parents[2]/'src'), os.environ.get('PYTHONPATH'),
+        )))},capture_output=True,text=True)
     (tmp_path/'projection.stdout').write_text(result.stdout)
     (tmp_path/'projection.stderr').write_text(result.stderr)
     assert result.returncode == 0, result.stderr
@@ -111,17 +113,36 @@ def _check_native_projection(native_graph, tmp_path):
         receipt = pubs.read(publication)
         assert receipt['vector_max_error'] <= 1e-6
         published.append((publication,content,receipt['graph_commit']))
+    expected_records = {content: records_for(store.read(content), content) for _, content, _ in published}
+    latest = store.read(published[-1][1])['manifest']
+    source_archive = store.module_path(store.root, latest['modules']['sources'])
+    source_archive.rename(source_archive.with_name(source_archive.name + '-offline'))
+    ranked_chunks = []
     for publication, content, graph_commit in published:
-        records = records_for(store.read(content), content)
+        records = expected_records[content]
         allowed = {row['@id'] for row in records}
-        reader = AtlasReader(store, graph.url, lambda:allowed, publication=publication)
-        eligible = {next(row['@id'] for row in records if row['kind']=='source')}
-        for mode in ('vector','hybrid'):
-            result = reader.search('inspection', mode=mode, count=1, eligible=eligible)
+        reader = AtlasReader(store, graph.url, lambda:allowed, publication=publication, ordinary=True)
+        page = next(row['@id'] for row in records if row['kind']=='wiki' and 'trial P-14' in row['text'])
+        for mode in ('fts','vector','hybrid'):
+            result = reader.search('Luma', mode=mode, count=1, eligible=[page])
             assert result['status']=='matches', result
             assert result['graph_commit']==graph_commit
-            assert {hit['record']['@id'] for hit in result['hits']}==eligible
-        assert len([d for d in graph.documents(graph_commit) if d['@type']=='Record'])==len(records)
+            assert {hit['record']['@id'] for hit in result['hits']}=={page}
+        ranked_chunks.append(set(reader.graph.trace[-1]['request_body']['doc_id']))
+        for depth in (0, 1):
+            neighborhood = reader.graph_neighborhood(page, depth=depth, result_limit=3)
+            assert neighborhood['status'] in ('ok', 'partial'), neighborhood
+            assert neighborhood['graph_commit'] == graph_commit
+            assert neighborhood['records'][0]['@id'] == page
+        native_records = [d for d in graph.documents(graph_commit) if d['@type']=='Record']
+        assert len(native_records) == len(records)
+        for document in native_records:
+            if document['kind'] == 'source':
+                assert document['text'] == '' and 'content' not in json.loads(document['payload'])
+        source_id = next(row['@id'] for row in records if row['kind'] == 'source')
+        source = reader.inspect_source(reader.retrieve_evidence(source_id))
+        assert source['source_archive'] == 'unavailable'
     assert published[0][2]!=published[1][2]
+    assert ranked_chunks[0] - ranked_chunks[1]
     (tmp_path/'qualification.json').write_text(json.dumps({'publications':published,'runtime':str(runtime),
         'graph_trace':graph.trace},indent=2))

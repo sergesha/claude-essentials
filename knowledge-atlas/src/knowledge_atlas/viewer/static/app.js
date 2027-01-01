@@ -4,8 +4,9 @@ const $=id=>document.getElementById(id);
 const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);
 let selected=null,ready=null,pageId=null,targetId=null,inspected=null;
 let project={atlasId:null,generation:0};
-let viewEpoch=0,pageEpoch=0,inspectEpoch=0;
+let viewEpoch=0,pageEpoch=0,inspectEpoch=0,inventoryEpoch=0;
 let historyFor=null;
+let activePanel='read';
 let fieldBaselines=new WeakMap(),pendingFields=null;
 const isCurrent=scope=>scope.atlasId===project.atlasId&&scope.generation===project.generation;
 let pageNames=new Map(),versionNames=new Map(),pageLinks=new Map();
@@ -14,6 +15,7 @@ const notice=(value,error=false)=>{text('notice',value);$('notice').classList.to
 const panels=['read','ask','graph','history','review'];
 function showPanel(name,moveFocus=false){
  if(!panels.includes(name))return;
+ activePanel=name;
  for(const panel of panels){$('panel-'+panel).hidden=panel!==name;$('nav-'+panel).setAttribute('aria-pressed',String(panel===name));}
  if(name==='graph')graph.resize();
  if(moveFocus){$('panel-'+name).setAttribute('tabindex','-1');$('panel-'+name).focus();}
@@ -210,7 +212,9 @@ async function refresh(opened=null){
   if(selected&&selected!==freshReady){versionNames.set(selected,'Selected historical version');chooseOption($('publication'),selected,'Selected historical version');}
  }
  ready=freshReady;$('publication').value=selected||'';
- await loadPublication();
+ if(!await loadPublication()||!isCurrent(scope))return;
+ if(activePanel==='review')await loadReview();
+ if(activePanel==='history')await loadHistory();
 }
 async function loadHistory(){
  const scope=project,current=ready;
@@ -229,10 +233,10 @@ async function loadHistory(){
  text('compare-target','To: '+(versionNames.get(selected)||'selected version'));
 }
 async function loadReview(){
- const scope=project,current=ready;
+ const scope=project,current=ready,request=++inventoryEpoch;
  if(!scope.atlasId)return;
  const status=await send('atlas.status',{payload:{}},scope);
- if(!isCurrent(scope)||current!==ready||status.publication!==current)return;
+ if(!isCurrent(scope)||request!==inventoryEpoch||current!==ready||status.publication!==current)return;
  const candidates=status.data.candidates||[];$('proposal-list').replaceChildren();chooseOption($('proposal-list'),'','Choose a saved proposal…');
  for(const [index,candidate] of candidates.entries())chooseOption($('proposal-list'),candidate,'Proposal '+(index+1)+' · '+candidate.slice(0,8)+' · '+(status.data.candidate_statuses?.[candidate]||'status unavailable'));
  if(!$('candidate').value&&candidates.length)setCandidate(candidates.at(-1));

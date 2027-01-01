@@ -116,6 +116,44 @@ def test_composed_pages_retain_distinct_canonical_ids(published,tmp_path):
         result=read_action(read_context(published,'wiki.read',{'page_id':page['id']},publication=selected))
         assert result.publication==selected and result.data['page']['id']==page['id']
 
+@pytest.mark.parametrize('missing', ['predecessor', 'decision'])
+def test_composed_publication_checks_only_the_selected_child_decision(published, tmp_path, missing):
+    from knowledge_atlas.core.decision_receipts import DECISIONS
+    from knowledge_atlas.core.git_store import GitStore, git
+    from knowledge_atlas.core.knowledge import propose_records
+    from knowledge_atlas.project_registry import register_project
+    from knowledge_atlas.runtime import _assets
+    from test_packages import layout, publish, selection, snapshot
+
+    parent, first, _, _, service, _ = published
+    child = GitStore(tmp_path / 'included')
+    child_pubs = Publications(child)
+    predecessor = publish(child, snapshot(child))
+    origin = child_pubs.read(predecessor)['content_commit']
+    updated = propose_records(child, origin, [], actor='Fixture', method='Explicit',
+                              reason='Publish a new child', recorded_at='2026-11-13T03:00:00Z',
+                              base_publication=predecessor)
+    current = publish(child, updated)
+    pin = selection(parent, child, current)
+    register_project(service, pin['package_id'], child.base)
+
+    pubs = Publications(parent)
+    accepted = review_acceptance(pubs, layout(parent, pin), {
+        'decision': 'accept', 'actor': 'Fixture', 'kind': 'synthetic', 'reason': 'Include exact child',
+        'accepted_at': '2026-11-14T01:00:00Z', 'base_publication': first,
+    }, json.loads((_assets() / 'embedding-profile.json').read_text()))
+    selected = pubs.publish(accepted, lambda oid: {**projection(oid), 'database': 'admin/fixture'})
+    context = read_context(published, 'wiki.pages', {}, publication=selected)
+    if missing == 'predecessor':
+        (child.root / '.git' / 'objects' / predecessor[:2] / predecessor[2:]).unlink()
+        assert read_action(context).publication == selected
+    else:
+        review = json.loads(git(child.root, 'show', pin['commit'] + ':review.json'))
+        git(child.root, 'update-ref', '-d', DECISIONS + review['decision_id'])
+        with pytest.raises(AtlasError, match='included publication lacks its matching acceptance decision'):
+            read_action(context)
+
+
 def test_retrieved_evidence_can_still_be_insufficient(published, monkeypatch):
     from knowledge_atlas.core import model_config
     rid = published[3]
@@ -224,8 +262,12 @@ def test_question_model_only_receives_distilled_evidence(tmp_path, monkeypatch):
     from knowledge_atlas.core import model_config
 
     records = {
-        'source': {'@id': 'source', 'kind': 'source', 'text': 'Full original rendering', 'payload': '{}'},
-        'wiki': {'@id': 'wiki', 'kind': 'wiki', 'text': 'The fallback requires a failed trial.', 'payload': '{}'},
+        'source': {'@id': 'source', 'kind': 'source', 'text': 'Full original rendering and incidental details',
+                   'payload': '{}'},
+        'wiki': {'@id': 'wiki', 'kind': 'wiki', 'payload': '{}', 'text': (
+            'Adopted: use Cedar if the primary trial fails. Do not use any fallback during a suspension. '
+            'Birch is a proposal awaiting review. The handover condition remains unresolved.'
+        )},
     }
 
     def search(*args, eligible, **kwargs):
@@ -233,15 +275,25 @@ def test_question_model_only_receives_distilled_evidence(tmp_path, monkeypatch):
 
     reader = SimpleNamespace(publication='p', records=records, search=search,
                              retrieve_evidence=lambda rid: {'record': records[rid]})
-    context = SimpleNamespace(request=SimpleNamespace(payload={'question': 'When is fallback allowed?'}),
+    context = SimpleNamespace(request=SimpleNamespace(payload={
+        'question': 'When is fallback allowed, which alternatives are approved, and when does approval expire?',
+    }),
                               service=SimpleNamespace(service_root=tmp_path), configuration={})
     requests = []
 
     def answer(request):
         requests.append(request)
-        return dict(coverage='answered', answer='After a failed trial.', citations=['wiki'], unknowns=[])
+        evidence, = [item for item in request['evidence'] if item['record_id'] == 'wiki']
+        assert 'if the primary trial fails' in evidence['text']
+        assert 'Do not use any fallback during a suspension' in evidence['text']
+        assert 'Birch is a proposal awaiting review' in evidence['text']
+        assert 'handover condition remains unresolved' in evidence['text']
+        return dict(coverage='partial', answer='Cedar is available after a failed trial outside suspension.',
+                    citations=['wiki'], unknowns=['Approval expiration is unspecified.'])
 
     monkeypatch.setattr(model_config, 'ConfiguredModels', lambda **kwargs: answer)
     result = ask(context, reader)
     assert result.data['citations'] == ['wiki']
+    assert result.data['coverage'] == 'partial'
+    assert result.data['unknowns'] == ['Approval expiration is unspecified.']
     assert [row['record_id'] for row in requests[0]['evidence']] == ['wiki']

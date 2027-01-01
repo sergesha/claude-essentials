@@ -52,6 +52,17 @@ Each new candidate records its base publication, including an explicit null for 
 History reads and archive restore require the recorded acceptance to follow its
 predecessor and fall within the five-minute allowance at publication.
 
+To prepare publications created by 0.10.1 for direct reads, run
+`knowledge-atlas prepare-reads --atlas <project-uuid> --config <service-config>`
+where that project is registered. For the packaged container, run
+`docker exec <atlas-container> /opt/knowledge-atlas/.venv/bin/python -m knowledge_atlas.cli prepare-reads --atlas <project-uuid>`.
+The command checks
+retained history and prepares the selected project's knowledge locally. It can
+be retried and preserves publication IDs. Existing projects keep their previous
+read path until preparation succeeds. Restoring an older archive prepares its
+verified publication chain before registration. Native projections can be
+rebuilt through the existing archive recovery workflow.
+
 `candidate.revise` creates a new candidate with attributed receipt, using either
 `entries` for explicit structured changes, or `sources`, `remove_source_ids` and/or
 `instructions` through the retained native Wiki/Utopia path. It also requires actor,

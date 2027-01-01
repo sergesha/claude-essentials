@@ -88,9 +88,56 @@ def test_decision_roundtrip_without_service_db(portable,tmp_path):
     assert {item['receipt']['action'] for item in decision_inventory(restored)}=={'accept','reject','revise'}
     assert decision_inventory(restored)==decision_inventory(portable[0])
     assert Publications(restored).ready()==Publications(portable[0]).ready()
+    assert Publications(restored).serving_state(portable[3])['receipt']['accepted_at'] == '2026-11-13T01:00:00Z'
     for item in decision_inventory(restored):
         assert restored.closure(item['commit'])
     assert not list(restored.base.rglob('operations.sqlite3'))
+
+
+@pytest.mark.parametrize('damage', ['outside-ready', 'wrong-target', 'missing', 'altered-knowledge'])
+def test_restore_validates_published_membership_and_reviewed_knowledge(portable, tmp_path, damage):
+    from knowledge_atlas.core import serving
+    from knowledge_atlas.core.publication import commit_files
+
+    store, _, _, publication, _, _ = portable
+    pubs = Publications(store)
+    original = tmp_path / 'original.zip'
+    manifest = archive(portable, original)
+    receipt = pubs.read(publication)
+    content = receipt['content_commit']
+    membership = pubs.published_refs + publication
+    if damage == 'missing':
+        git(store.root, 'update-ref', '-d', membership)
+    elif damage == 'wrong-target':
+        git(store.root, 'update-ref', membership, content, publication)
+    else:
+        state = serving.read(store, publication)
+        if damage == 'altered-knowledge':
+            wiki = next(row for row in state['records'].values() if row['kind'] == 'wiki')
+            wiki['text'] = 'Unreviewed replacement'
+        wrapper = commit_files(store.root, content, {
+            'publication.json': receipt, serving.FILENAME: state,
+        }, [content], 'Untrusted archived wrapper')
+        git(store.root, 'update-ref', pubs.published_refs + wrapper, wrapper)
+        if damage == 'altered-knowledge':
+            git(store.root, 'update-ref', '-d', membership)
+            git(store.root, 'update-ref', pubs.ref, wrapper, publication)
+            manifest['ready'] = wrapper
+
+    bundle = tmp_path / 'updated.bundle'
+    git(store.root, 'bundle', 'create', str(bundle), '--all')
+    raw = bundle.read_bytes()
+    manifest['sha256']['root.bundle'] = hashlib.sha256(raw).hexdigest()
+    corrupted = tmp_path / 'corrupted.zip'
+    with zipfile.ZipFile(original) as source, zipfile.ZipFile(corrupted, 'w') as target:
+        for name in source.namelist():
+            contents = {'root.bundle': raw, 'archive.json': json.dumps(manifest)}
+            target.writestr(name, contents[name] if name in contents else source.read(name))
+    expected = 'differs from reviewed content' if damage == 'altered-knowledge' else 'refs disagree with the READY chain'
+    destination = tmp_path / 'restore'
+    with pytest.raises(ValueError, match=expected):
+        restore_atlas(corrupted, destination)
+    assert not destination.exists()
 
 
 def test_missing_decision_object_rejected(portable,tmp_path):
@@ -155,6 +202,8 @@ def test_restored_documents_replay_without_inference(portable,tmp_path):
 
 def test_rebuild_maps_oldest_first_without_changing_history(portable,tmp_path):
     from knowledge_atlas.core.archive import rebuild_projections
+    from knowledge_atlas.core.reader import projection_receipt
+    from knowledge_atlas.core.serving import OVERRIDES
     with_decisions(portable,tmp_path)
     store=portable[0];pubs=Publications(store);ready=pubs.ready()
     previous=pubs.read(ready)['previous_publication']
@@ -170,6 +219,20 @@ def test_rebuild_maps_oldest_first_without_changing_history(portable,tmp_path):
     assert mapping[ready]['graph_commit'].startswith('rebuilt-')
     assert pubs.ready()==ready
     assert pubs.read(ready)['graph_commit'].startswith('controlled-')
+    # Once installed, the selected binding is sufficient even with an invalid
+    # legacy inventory and an unrelated binding that cannot be decoded.
+    (store.base / 'rebuilt-projections.json').write_text('unavailable')
+    root = store.base / OVERRIDES
+    generation = root / (root / 'current').read_text().strip()
+    (generation / (ready + '.json')).write_text('unavailable')
+    original = pubs.read(previous)
+    assert projection_receipt(store, previous, original)['graph_commit'] == mapping[previous]['graph_commit']
+    selected_file = generation / (previous + '.json')
+    selected = json.loads(selected_file.read_text())
+    for field in ('package_id', 'publication'):
+        selected_file.write_text(json.dumps({**selected, field: uuid.uuid4().hex}))
+        with pytest.raises(ValueError, match='belongs to a different project or publication'):
+            projection_receipt(store, previous, original)
 
 
 def test_restore_registers_only_after_rebuild(portable,tmp_path,monkeypatch):

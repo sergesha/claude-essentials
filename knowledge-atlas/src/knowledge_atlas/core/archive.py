@@ -16,7 +16,7 @@ import zipfile
 import zlib
 from .git_store import GitStore, git, _json, package_identity
 from ..locks import AtlasLock
-from . import capture_control
+from . import capture_control, serving
 from .publication import Publications
 from .graph_stage import records_for
 from .vector_chunks import chunks_for
@@ -213,7 +213,8 @@ def _history_packages(store, ready, *, verify_publication=None, lock_atlas=None)
 
 def _verify_archived_publication(store, publication, identity, profile, assets, db):
     snapshot = store.read(publication)
-    receipt = Publications(store)._read_receipt(publication, snapshot['manifest'])
+    publications = Publications(store)
+    receipt = publications._read_receipt(publication, snapshot['manifest'])
     if snapshot['manifest']['package_id'] != identity:
         raise ValueError('publication package identity mismatch')
     previous = receipt['previous_publication']
@@ -241,29 +242,38 @@ def _verify_archived_publication(store, publication, identity, profile, assets, 
                 or artifact['profile'] != profile['profile']):
             raise ValueError('archived document vector mismatch')
         cache_artifact(db, key, artifact)
+    if git(store.root, 'ls-tree', '--name-only', publication, serving.FILENAME):
+        manifest = serving.chunk_manifest(chunks) if receipt.get('projection_scope') == 'knowledge' else None
+        prepared = serving.prepare(publications, snapshot, receipt, serving.receipt_blob(store, publication), manifest)
+        if serving.read(store, publication) != prepared:
+            raise ValueError('archived published knowledge differs from reviewed content')
+    return receipt
 
 
 def _staged_inventory(store, ready, paths, assets, cache):
     if Publications(store).ready() != ready:
         raise ValueError('archive READY mismatch')
     provider = EmbeddingProvider(assets[0], cache, 'http://127.0.0.1:1')
+    receipts = {}
     with closing(provider.connect()) as db, db:
         def verify(owner, revision, identity):
-            _verify_archived_publication(owner, revision, identity, provider.profile, assets, db)
+            receipts.setdefault(owner.root, {})[revision] = _verify_archived_publication(
+                owner, revision, identity, provider.profile, assets, db)
         packages = _history_packages(store, ready, verify_publication=verify)
     if packages.keys() != paths.keys():
         raise ValueError('archive repository inventory mismatch')
     decisions = {}
+    prepare_root = False
     for identity, package in packages.items():
         owner = store.at_repository(paths[identity])
         for wrapper, content in sorted(package['receipts']):
             retain_child_publication(owner, wrapper, content)
         if package['kind'] == 'atlas':
-            current = Publications(owner).ready()
-            if current:
-                Publications(owner).read(current, expected_package_id=identity)
+            needs_preparation = Publications(owner).verify_archived_membership(receipts.get(owner.root, {}))
+            if owner.root == store.root:
+                prepare_root = needs_preparation
             decisions[identity] = decision_inventory(owner)
-    return decisions
+    return decisions, prepare_root
 
 
 def _qualified_profile(profile):
@@ -352,7 +362,7 @@ def _export(store, destination, tokenizer, formatter, lock_atlas):
         profile_path = work / 'embedding-profile.json'
         profile_path.write_text(canonical(profile) + '\n', encoding='utf-8')
         members['embedding-profile.json'] = profile_path
-        decisions = _staged_inventory(mirror, ready, paths, (profile_path, tokenizer, formatter), work/'vectors')
+        decisions, _ = _staged_inventory(mirror, ready, paths, (profile_path, tokenizer, formatter), work/'vectors')
         for package in inventory:
             name = package['bundle']
             bundle = work/name
@@ -473,13 +483,15 @@ def restore_atlas(archive, destination, *, continuing_ids=()):
         if (manifest['sha256']['tokenizer.json'] != profile['profile']['endpoint']['tokenizer_sha256']
                 or manifest['sha256']['chunking.py'] != profile['profile']['formatter_sha256']):
             raise ValueError('archive profile asset mismatch')
-        decisions = _staged_inventory(store, manifest['ready'], paths,
-                                      (assets/'embedding-profile.json', assets/'tokenizer.json', assets/'chunking.py'), base/'vectors')
+        decisions, prepare_root = _staged_inventory(store, manifest['ready'], paths,
+            (assets/'embedding-profile.json', assets/'tokenizer.json', assets/'chunking.py'), base/'vectors')
         if canonical(manifest['decisions']['entries']) != canonical(decisions):
             raise ValueError('archive decision inventory does not match retained objects and refs')
         expected = {identity: capture_control.inventory(paths[identity], identity) for identity in decisions}
         if canonical(manifest.get('controls')) != canonical(expected):
             raise ValueError('archive admission control inventory mismatch')
+        if prepare_root:
+            Publications(store).prepare_legacy_reads()
         # An existing service binding proves continuity, even if the old
         # directory vanished. The backup may predate a later failed capture.
         if manifest['root_package_id'] in continuing_ids:
@@ -511,4 +523,5 @@ def rebuild_projections(store, builder):
     path=store.base/'rebuilt-projections.json';pending=path.with_suffix('.pending')
     pending.write_text(json.dumps(projections,ensure_ascii=False,indent=2)+'\n')
     pending.replace(path)
+    serving.install_projection_overrides(store, projections)
     return {'ready':ready,'publications':len(projections),'mapping':str(path)}

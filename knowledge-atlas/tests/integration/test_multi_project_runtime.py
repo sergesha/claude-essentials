@@ -153,6 +153,16 @@ async def mcp_projects(config_path, expected):
                 assert not opened.is_error, opened.structured_content
                 assert opened.structured_content['data']['atlas_id'] == atlas_id
                 assert opened.structured_content['publication'] == publication
+                pages = await session.call_tool('atlas_wiki_pages', {'atlas_id': atlas_id,
+                    'publication': publication, 'payload': {}})
+                assert not pages.is_error, pages.structured_content
+                assert pages.structured_content['publication'] == publication
+                page_id = pages.structured_content['data']['pages'][0]['id']
+                page = await session.call_tool('atlas_wiki_read', {'atlas_id': atlas_id,
+                    'publication': publication, 'payload': {'page_id': page_id}})
+                assert not page.is_error, page.structured_content
+                assert page.structured_content['publication'] == publication
+                assert page.structured_content['data']['page']['content']
             rejected = await session.call_tool('atlas_atlas_list', {'payload': {'project': 'obsolete'}})
             assert rejected.is_error and rejected.structured_content['error']['code'] == 'invalid_request'
             listed_again = await session.call_tool('atlas_atlas_list', {'payload': {}})
@@ -298,6 +308,7 @@ def test_production_two_projects_independent_and_restart(runtime_configuration, 
                 assert search(client, a, 'willow')['hits']
                 assert search(client, composite, 'juniper')['hits']
                 assert search(client, composite, 'willow')['hits'] == []
+                asyncio.run(mcp_projects(config_path, {a: a2, b: b0, composite: c1}))
             (tmp_path / 'multi-project.json').write_text(json.dumps({
                 'version': __version__, 'packaged_supervisor': packaged, 'projects': listed,
                 'initial': before, 'before_restart': before_restart, 'after_restart': after,

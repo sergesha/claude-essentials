@@ -256,6 +256,48 @@ def test_explicit_source_verification_reports_archive_availability(published, mo
     assert result.data['record']['text'] == ''
 
 
+def test_prepare_legacy_reads_preserves_publication_id(published, monkeypatch):
+    from knowledge_atlas.core.git_store import git
+    from knowledge_atlas.core.publication import commit_files
+
+    store, original, content, *_ = published
+    pubs = Publications(store)
+    receipt = pubs.read(original)
+    legacy = commit_files(store.root, content, {'publication.json': receipt}, [content], '0.10.1 publication')
+    git(store.root, 'update-ref', pubs.ref, legacy, original)
+    context = read_context(published, 'wiki.pages', {}, publication=legacy)
+    assert read_action(context).publication == legacy
+
+    assert pubs.prepare_legacy_reads() == {'publication': legacy, 'prepared': 1}
+    assert pubs.prepare_legacy_reads() == {'publication': legacy, 'prepared': 0}
+    assert pubs.ready() == legacy
+    assert pubs.read(legacy) == receipt
+
+    def unavailable(*_args, **_kwargs):
+        pytest.fail('prepared legacy reads must not load full packages')
+
+    monkeypatch.setattr(GitStore, 'read', unavailable)
+    assert read_action(context).publication == legacy
+
+
+def test_archived_publication_rejects_mismatched_serving_receipt(published):
+    from knowledge_atlas.core import serving
+    from knowledge_atlas.core.archive import _verify_archived_publication
+    from knowledge_atlas.core.git_store import git
+    from knowledge_atlas.core.publication import commit_files
+
+    store, publication, content, *_ = published
+    receipt = Publications(store).read(publication)
+    state = serving.read(store, publication)
+    state['receipt']['graph_commit'] = 'another-commit'
+    state['receipt']['search_checkpoint'] = 'another-commit'
+    forged = commit_files(store.root, content, {'publication.json': receipt, serving.FILENAME: state},
+                          [content], 'Inconsistent serving receipt')
+    assert git(store.root, 'rev-parse', forged + ':publication.json') == state['publication_blob']
+    with pytest.raises(ValueError, match='projection disagrees with publication receipt'):
+        _verify_archived_publication(store, forged, state['package_id'], None, None, None)
+
+
 @pytest.mark.parametrize(('selection', 'owner'), [('ready', 'foreign'), ('historical', 'foreign'),
                                                  ('historical', 'unverified')])
 def test_selected_read_rejects_foreign_or_unverified_graph(published, registered_history,

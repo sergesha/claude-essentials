@@ -1,6 +1,10 @@
 """Published knowledge and visibility evidence prepared from accepted content."""
 import json
+from pathlib import Path
+import re
+import tempfile
 
+from ..atomic import write_private
 from .decision_receipts import matching_decision_receipt
 from .git_store import git, package_identity
 from .graph_stage import graph_edges, records_for
@@ -8,6 +12,7 @@ from .graph_stage import graph_edges, records_for
 
 FILENAME = 'serving.json'
 FORMAT = 1
+OVERRIDES = 'rebuilt-projections-v1'
 # Archive/index qualification artifacts stay in publication.json.
 RECEIPT_FIELDS = ('content_commit', 'previous_publication', 'accepted_at', 'published_at',
                   'acceptance_kind', 'acceptance_channel', 'profile_id', 'database',
@@ -22,11 +27,74 @@ SOURCE_METADATA = {
 def source_metadata(record):
     payload = json.loads(record['payload'])
     metadata = {name: payload[name] for name in SOURCE_METADATA & payload.keys()}
+    original = payload.get('original_provenance')
+    if isinstance(original, dict):
+        fields = {'source_id', 'producer_path', 'text_sha256', 'original_digests', 'renderer_id', 'temporal'}
+        metadata['original_provenance'] = {name: original[name] for name in fields & original.keys()}
     return {**record, 'text': '', 'payload': json.dumps(metadata, ensure_ascii=False, sort_keys=True)}
+
+
+def install_projection_overrides(store, projections):
+    """Activate a fully prepared generation of exact local projection bindings."""
+    root = store.base / OVERRIDES
+    root.mkdir(exist_ok=True, mode=0o700)
+    generation = Path(tempfile.mkdtemp(dir=root))
+    identity = package_identity(store.root, 'HEAD')
+    for publication, receipt in projections.items():
+        if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', publication):
+            raise ValueError('invalid rebuilt publication identity')
+        row = {'publication': publication, 'package_id': identity, 'projection': compact_receipt(receipt)}
+        write_private(generation / (publication + '.json'), json.dumps(row))
+    write_private(root / 'current', generation.name + '\n')
+
+
+def projection_override(store, publication):
+    root = store.base / OVERRIDES
+    try:
+        generation = (root / 'current').read_text().strip()
+    except FileNotFoundError:
+        # Older restores keep a single inventory until an explicit preparation.
+        legacy = store.base / 'rebuilt-projections.json'
+        if not legacy.exists():
+            return None
+        mapping = json.loads(legacy.read_text())
+        if not isinstance(mapping, dict):
+            raise ValueError('invalid rebuilt projection inventory')
+        if publication not in mapping:
+            return None
+        if not isinstance(mapping[publication], dict):
+            raise ValueError('invalid rebuilt projection binding')
+        return mapping[publication]
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', generation):
+        raise ValueError('invalid rebuilt projection generation')
+    path = root / generation / (publication + '.json')
+    try:
+        row = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None  # This publication can postdate the rebuild.
+    if (not isinstance(row, dict) or not isinstance(row.get('projection'), dict)
+            or row.get('publication') != publication
+            or row.get('package_id') != package_identity(store.root, 'HEAD')):
+        raise ValueError('rebuilt projection belongs to a different project or publication')
+    return row['projection']
+
+
+def index_legacy_overrides(store):
+    legacy = store.base / 'rebuilt-projections.json'
+    if not legacy.exists() or (store.base / OVERRIDES / 'current').exists():
+        return
+    projections = json.loads(legacy.read_text())
+    if not isinstance(projections, dict):
+        raise ValueError('invalid rebuilt projection inventory')
+    install_projection_overrides(store, projections)
 
 
 def compact_receipt(receipt):
     return {key: receipt[key] for key in RECEIPT_FIELDS if key in receipt}
+
+
+def chunk_manifest(chunks):
+    return [['Chunk/' + row['key'], row['record'], row['start'], row['end']] for row in chunks]
 
 
 def receipt_blob(store, publication):
