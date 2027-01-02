@@ -4,7 +4,6 @@ import io
 import itertools
 import json
 import os
-import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -24,11 +23,6 @@ GHSA = "GHSA-2345-6789-cfgh"
 OSV = "PYSEC-2024-123"
 REV = "a" * 40
 NOW = datetime(2026, 11, 25, 12, tzinfo=timezone.utc)
-ATLAS_NOW = datetime(2027, 1, 2, 13, tzinfo=timezone.utc)
-ATLAS_DEADLINE = datetime(2027, 1, 3, 12, tzinfo=timezone.utc)
-ATLAS_REPO = "sergesha/claude-essentials"
-ATLAS_RELEASE_BRANCH = "release-please--branches--main--components--knowledge-atlas"
-PINNED_DB_SHA = "8fc6aee6ac06632189d18e6b1a30ded7aec23b5baca0c7223c8a9976ed11a135"
 
 
 def finding(identifier=CVE, severity="LOW", fixed="", vendors=()):
@@ -40,11 +34,6 @@ def finding(identifier=CVE, severity="LOW", fixed="", vendors=()):
 def db(now):
     return {"Version": 2, "UpdatedAt": (now - timedelta(hours=2)).isoformat(),
             "DownloadedAt": now.isoformat(), "NextUpdate": (now + timedelta(hours=3)).isoformat()}
-
-
-def stale_atlas_db(**overrides):
-    return db(ATLAS_NOW) | {"UpdatedAt": "2026-12-31T07:08:14.143578721Z",
-                            "NextUpdate": "2027-01-01T07:08:14.1435781Z"} | overrides
 
 
 def catalog():
@@ -282,11 +271,11 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.check_recent((NOW - timedelta(hours=25)).isoformat(), NOW)
 
-    def archive(self, out, corrupt_layer=False, platform="linux/arm64", *, version="1", revision=REV):
+    def archive(self, out, corrupt_layer=False, platform="linux/arm64"):
         data = b"layer contents"
         diff = "sha256:" + hashlib.sha256(data).hexdigest()
         labels = {"org.opencontainers.image." + k: v for k, v in
-                  {"source": gate.SOURCE, "version": version, "revision": revision}.items()}
+                  {"source": gate.SOURCE, "version": "1", "revision": REV}.items()}
         config = json.dumps({"os": "linux", "architecture": platform.split("/")[1], "config": {"Labels": labels},
                              "rootfs": {"type": "layers", "diff_ids": [diff]}}).encode()
         ident = hashlib.sha256(config).hexdigest()
@@ -299,13 +288,12 @@ class GateTest(unittest.TestCase):
                 info.size = len(content)
                 tar.addfile(info, io.BytesIO(content))
         return {"id": "sha256:" + ident, "platform": platform, "diff_ids": [diff],
-                "source": gate.SOURCE, "revision": revision, "version": version}
+                "source": gate.SOURCE, "revision": REV, "version": "1"}
 
     def scan_fixture(self, out, scanner_error=False, qualified=True, extra_findings=(), encode_report=json.dumps,
-                     supplemental=(), report_targets=(), producer="sample", use_real_coverage=False, *,
-                     version="1", revision=REV, platform=None, db_metadata=None, kev_catalog=None):
+                     supplemental=(), report_targets=(), producer="sample", use_real_coverage=False):
         def export(ref, platform, directory):
-            return self.archive(directory / "candidate.tar", platform=platform, version=version, revision=revision)
+            return self.archive(directory / "candidate.tar", platform=platform)
 
         def scanner(binary, directory):
             candidate = gate.read_json(directory / "reports/candidate.json")
@@ -324,213 +312,22 @@ class GateTest(unittest.TestCase):
             path = directory / "cache/db"
             path.mkdir(parents=True)
             (path / "trivy.db").write_bytes(b"DB fixture")
-            gate.write_json(path / "metadata.json", db(gate.now()) if db_metadata is None else db_metadata)
+            gate.write_json(path / "metadata.json", db(gate.now()))
 
         coverage = {"complete": qualified, "errors": [] if qualified else ["unqualified"],
                     "components": [{"name": "sample", "version": "1.0"}], "findings": list(supplemental)}
         coverage_patch = nullcontext() if use_real_coverage else patch.object(gate, "collect_coverage", return_value=coverage)
-        platform = platform or ("linux/amd64" if producer.startswith("redis-memory-") else "linux/arm64")
-        kev_raw = json.dumps(catalog() if kev_catalog is None else kev_catalog).encode()
+        platform = "linux/amd64" if producer.startswith("redis-memory-") else "linux/arm64"
         host = "Darwin-arm64"
         scanner_id = dict(gate.load_pins()["assets"][host], host=host, version=gate.VERSION)
         with patch.object(gate, "export_candidate", side_effect=export), \
              patch.object(gate, "install_scanner", return_value=(Path("trivy"), scanner_id)), \
              patch.object(gate, "download_db", side_effect=download_db), \
              patch.object(gate, "run_scanner", side_effect=scanner), \
-             patch.object(gate, "fetch_advisory", side_effect=lambda request: (kev_raw, request.full_url)), \
+             patch.object(gate, "fetch_advisory", return_value=(json.dumps(catalog()).encode(), gate.KEV_SOURCES[0])), \
              coverage_patch:
             return gate.main(["scan", "--image", "image", "--producer", producer,
                               "--platform", platform, "--out", str(out)])
-
-    def atlas_ci(self, event="pull_request", version="0.10.1", *, publish=False):
-        workspace = Path(tempfile.mkdtemp(dir=self.root))
-
-        def git(*args):
-            return subprocess.check_output(["git", "-C", str(workspace), *args],
-                                           stderr=subprocess.DEVNULL, text=True).strip()
-
-        git("init", "-q")
-        git("-c", "user.name=Atlas Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-            "commit", "--allow-empty", "-qm", "image revision")
-        revision = git("rev-parse", "HEAD")
-        head = "fix/knowledge-atlas-published-reads" if version == "0.10.1" else ATLAS_RELEASE_BRANCH
-        number = 220 if version == "0.10.1" else 223
-        event_path = workspace / "event.json"
-        gate.write_json(event_path, {"number": number, "pull_request": {"number": number,
-                        "head": {"ref": head, "repo": {"full_name": ATLAS_REPO}},
-                        "base": {"ref": "main", "repo": {"full_name": ATLAS_REPO}}}})
-        if publish:
-            git("tag", "knowledge-atlas-v0.10.2")
-            git("fetch", "--no-tags", ".", "refs/tags/knowledge-atlas-v0.10.2")
-            # The actual publication checkout also relies on FETCH_HEAD, without a local tag.
-            git("tag", "-d", "knowledge-atlas-v0.10.2")
-            ref, workflow = "refs/heads/main", "release-please.yml"
-        else:
-            ref = f"refs/pull/{number}/merge" if event == "pull_request" else f"refs/heads/{head}"
-            workflow = "knowledge-atlas.yml"
-        return {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": ATLAS_REPO, "GITHUB_JOB": "atlas-image",
-                "GITHUB_SHA": revision, "GITHUB_WORKSPACE": str(workspace), "GITHUB_EVENT_NAME": event,
-                "GITHUB_EVENT_PATH": str(event_path), "GITHUB_HEAD_REF": head, "GITHUB_BASE_REF": "main",
-                "GITHUB_REF": ref, "GITHUB_WORKFLOW_REF": f"{ATLAS_REPO}/.github/workflows/{workflow}@{ref}",
-                "ATLAS_TAG": "knowledge-atlas-v0.10.2" if publish else "",
-                "ATLAS_REVISION": revision if publish else "", "ATLAS_VERSION": version if publish else ""}
-
-    def atlas_db_pin(self):
-        sha256 = gate.sha256
-
-        def digest(path):
-            if path.name == "trivy.db" and path.read_bytes() == b"DB fixture":
-                return PINNED_DB_SHA
-            return sha256(path)
-
-        return patch.object(gate, "sha256", side_effect=digest)
-
-    def atlas_verify(self, out):
-        reports = out / "reports"
-        candidate = gate.read_json(reports / "candidate.json")
-        with patch.object(gate, "inspect_image", return_value=candidate):
-            code = gate.main(["verify", "--image", "dst", "--platform", candidate["platform"],
-                              "--revision", candidate["revision"], "--out", str(out)])
-        return code, gate.read_json(max(reports.glob("verify-*.json")))
-
-    def test_pinned_atlas_db_scan_and_verify_in_approved_contexts(self):
-        for event, version, publish, platform in [
-            ("pull_request", "0.10.1", False, "linux/amd64"),
-            ("pull_request", "0.10.2", False, "linux/arm64"),
-            ("workflow_dispatch", "0.10.2", False, "linux/amd64"),
-            ("push", "0.10.2", True, "linux/arm64"),
-            ("workflow_dispatch", "0.10.2", True, "linux/amd64"),
-        ]:
-            with self.subTest(event=event, version=version, publish=publish):
-                env = self.atlas_ci(event, version, publish=publish)
-                out = self.root / f"{event}-{version}-{publish}"
-                with patch.dict(os.environ, env), patch.object(gate, "now", return_value=ATLAS_NOW), self.atlas_db_pin():
-                    self.assertEqual(self.scan_fixture(out, producer="knowledge-atlas", version=version, platform=platform,
-                                                       revision=env["GITHUB_SHA"], db_metadata=stale_atlas_db()), 0)
-                    decision = gate.read_json(out / "reports/decision.json")
-                    exception = decision["db_freshness_exception"]
-                    self.assertEqual(exception["waived_fields"], ["UpdatedAt", "NextUpdate"])
-                    self.assertEqual(exception["sha256"], PINNED_DB_SHA)
-                    self.assertEqual(exception["expires_at"], "2027-01-03T12:00:00Z")
-                    self.assertEqual(exception["ci"]["ref"], env["GITHUB_REF"])
-                    code, verification = self.atlas_verify(out)
-                    self.assertEqual(code, 0, verification)
-                    self.assertEqual(verification["db_freshness_exception"], exception)
-
-    def test_pinned_atlas_db_refuses_other_contexts(self):
-        env = self.atlas_ci()
-        payload = gate.read_json(Path(env["GITHUB_EVENT_PATH"]))
-        wrong_pr = self.root / "wrong-pr.json"
-        fork_pr = self.root / "fork-pr.json"
-        gate.write_json(wrong_pr, payload | {"number": 221})
-        payload["pull_request"]["head"]["repo"]["full_name"] = "fork/claude-essentials"
-        gate.write_json(fork_pr, payload)
-        for name, changes, options in [
-            ("local", {"GITHUB_ACTIONS": "false"}, {}),
-            ("fork", {"GITHUB_REPOSITORY": "fork/claude-essentials"}, {}),
-            ("wrong-job", {"GITHUB_JOB": "other"}, {}),
-            ("wrong-workflow", {"GITHUB_WORKFLOW_REF": ""}, {}),
-            ("wrong-pr", {"GITHUB_EVENT_PATH": str(wrong_pr)}, {}),
-            ("fork-pr", {"GITHUB_EVENT_PATH": str(fork_pr)}, {}),
-            ("missing-payload", {"GITHUB_EVENT_PATH": ""}, {}),
-            ("wrong-ref", {"GITHUB_REF": "refs/heads/main"}, {}),
-            ("wrong-head-branch", {"GITHUB_HEAD_REF": "different"}, {}),
-            ("wrong-base-branch", {"GITHUB_BASE_REF": "different"}, {}),
-            ("wrong-checkout", {"GITHUB_WORKSPACE": str(fork_pr)}, {}),
-            ("wrong-revision", {"GITHUB_SHA": REV}, {"revision": REV}),
-            ("wrong-version", {}, {"version": "0.10.2"}),
-            ("wrong-platform", {}, {"platform": "linux/s390x"}),
-            ("redis", {}, {"producer": "redis-memory-mcp"}),
-        ]:
-            with self.subTest(name=name), patch.dict(os.environ, env | changes), \
-                 patch.object(gate, "now", return_value=ATLAS_NOW), self.atlas_db_pin():
-                out = self.root / name
-                args = {"producer": "knowledge-atlas", "version": "0.10.1", "revision": env["GITHUB_SHA"],
-                        "db_metadata": stale_atlas_db()}
-                self.assertEqual(self.scan_fixture(out, **(args | options)), 2)
-                decision = gate.read_json(out / "reports/decision.json")
-                self.assertTrue(any(error.startswith("vulnerability DB:") for error in decision["errors"]), decision)
-                self.assertNotIn("db_freshness_exception", decision)
-                self.assertFalse((out / "reports/trivy.json").exists())
-
-    def test_pinned_atlas_db_preserves_other_checks(self):
-        env = self.atlas_ci()
-        args = {"producer": "knowledge-atlas", "version": "0.10.1", "revision": env["GITHUB_SHA"],
-                "db_metadata": stale_atlas_db()}
-        with patch.dict(os.environ, env), patch.object(gate, "now", return_value=ATLAS_NOW) as clock:
-            self.assertEqual(self.scan_fixture(self.root / "wrong-hash", **args), 2)
-            with self.atlas_db_pin():
-                for name, overrides, code, error in [
-                    ("schema", {"db_metadata": stale_atlas_db(Version=2.0)}, 2, "incompatible Trivy DB schema"),
-                    ("updated", {"db_metadata": stale_atlas_db(UpdatedAt="2026-12-31T07:08:14Z")}, 2, "vulnerability DB:"),
-                    ("next", {"db_metadata": stale_atlas_db(NextUpdate="invalid")}, 2, "vulnerability DB:"),
-                    ("downloaded", {"db_metadata": stale_atlas_db(DownloadedAt="2027-01-01T10:00:00Z")}, 2,
-                     "evidence outside preceding 24 hours"),
-                    ("future", {"db_metadata": stale_atlas_db(DownloadedAt="2027-01-02T13:00:01Z")}, 2,
-                     "evidence outside preceding 24 hours"),
-                    ("kev", {"kev_catalog": dict(catalog(), count=0)}, 2, "KEV unavailable"),
-                    ("coverage", {"qualified": False}, 2, "unqualified"),
-                    ("critical", {"extra_findings": [finding(severity="CRITICAL")]}, 1, None),
-                    ("interrupted", {"scanner_error": True}, 2, "scanner interrupted"),
-                ]:
-                    with self.subTest(name=name):
-                        out = self.root / name
-                        self.assertEqual(self.scan_fixture(out, **(args | overrides)), code)
-                        if error:
-                            decision = gate.read_json(out / "reports/decision.json")
-                            self.assertIn(error, " ".join(decision["errors"]))
-
-                def finish_at_deadline(report):
-                    clock.return_value = ATLAS_DEADLINE
-                    return json.dumps(report)
-
-                out = self.root / "deadline-during-scan"
-                self.assertEqual(self.scan_fixture(out, **args, encode_report=finish_at_deadline), 2)
-                decision = gate.read_json(out / "reports/decision.json")
-                self.assertTrue(any(error.startswith("final DB freshness:") for error in decision["errors"]))
-                self.assertEqual(self.scan_fixture(self.root / "deadline-at-start", **args), 2)
-
-    def test_pinned_atlas_db_verify_rechecks_release_and_receipt(self):
-        env = self.atlas_ci("push", "0.10.2", publish=True)
-        out = self.root / "publication"
-        with patch.dict(os.environ, env), patch.object(gate, "now", return_value=ATLAS_NOW), self.atlas_db_pin():
-            self.assertEqual(self.scan_fixture(out, producer="knowledge-atlas", version="0.10.2",
-                                               revision=env["GITHUB_SHA"], db_metadata=stale_atlas_db()), 0)
-            for variable, value in [("ATLAS_TAG", "knowledge-atlas-v0.10.3"), ("ATLAS_REVISION", REV),
-                                    ("ATLAS_VERSION", "0.10.3"), ("GITHUB_EVENT_NAME", "schedule")]:
-                with self.subTest(variable=variable), patch.dict(os.environ, {variable: value}):
-                    code, record = self.atlas_verify(out)
-                    self.assertEqual(code, 2)
-                    self.assertIn("publication is outside", record["error"])
-            fetch_head = Path(env["GITHUB_WORKSPACE"]) / ".git/FETCH_HEAD"
-            fetched_tag = fetch_head.read_bytes()
-            fetch_head.unlink()
-            self.assertEqual(self.atlas_verify(out)[0], 2)
-            fetch_head.write_bytes(fetched_tag)
-            with patch.object(gate, "now", return_value=ATLAS_DEADLINE):
-                self.assertEqual(self.atlas_verify(out)[0], 2)
-            decision_path = out / "reports/decision.json"
-            decision = gate.read_json(decision_path)
-            marker = decision.pop("db_freshness_exception")
-            for altered in [decision, decision | {"db_freshness_exception": marker | {"expires_at": None}}]:
-                gate.write_json(decision_path, altered)
-                code, record = self.atlas_verify(out)
-                self.assertEqual(code, 2)
-                self.assertIn("DB freshness exception mismatch", record["error"])
-            gate.write_json(decision_path, decision | {"db_freshness_exception": marker})
-            (out / "cache/db/trivy.db").write_bytes(b"changed after scan")
-            code, record = self.atlas_verify(out)
-            self.assertEqual(code, 2)
-            self.assertIn("DB snapshot mismatch", record["error"])
-
-    def test_fresh_db_needs_no_atlas_exception_or_ci_context(self):
-        out = self.root / "fresh"
-        with patch.object(gate, "now", return_value=ATLAS_DEADLINE), self.atlas_db_pin():
-            self.assertEqual(self.scan_fixture(out, producer="knowledge-atlas", version="0.10.2"), 0)
-            self.assertNotIn("db_freshness_exception", gate.read_json(out / "reports/decision.json"))
-            code, record = self.atlas_verify(out)
-            self.assertEqual(code, 0, record)
-            self.assertNotIn("db_freshness_exception", record)
 
     def test_automatic_scan_reports_onnx_without_supplier_inventory(self):
         out = self.root / "onnx"

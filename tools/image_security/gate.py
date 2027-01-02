@@ -27,13 +27,6 @@ SOURCE = "https://github.com/sergesha/claude-essentials"
 POLICY = "plugin-image-security/1"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 REVISION = re.compile(r"[0-9a-f]{40}")
-ATLAS_DB_EXCEPTION = "atlas-trivy-db-2027-01-03"
-ATLAS_DB_DEADLINE = "2027-01-03T12:00:00Z"
-ATLAS_DB_SHA256 = "8fc6aee6ac06632189d18e6b1a30ded7aec23b5baca0c7223c8a9976ed11a135"
-ATLAS_DB_UPDATED_AT = "2026-12-31T07:08:14.143578721Z"
-ATLAS_DB_NEXT_UPDATE = "2027-01-01T07:08:14.1435781Z"
-ATLAS_REPOSITORY = "sergesha/claude-essentials"
-ATLAS_RELEASE_BRANCH = "release-please--branches--main--components--knowledge-atlas"
 KEV_SOURCES = (
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
     "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json",
@@ -292,96 +285,13 @@ def check_recent(value, at):
     demand(timedelta(0) <= age <= timedelta(hours=24), "evidence outside preceding 24 hours")
 
 
-def db_timestamps(metadata, at):
-    demand(type(metadata["Version"]) is int and metadata["Version"] == 2, "incompatible Trivy DB schema")
-    updated = adv.timestamp(metadata["UpdatedAt"])
-    downloaded = adv.timestamp(metadata["DownloadedAt"])
-    next_update = adv.timestamp(metadata["NextUpdate"])
-    demand(updated <= at, "DB UpdatedAt is in the future")
-    check_recent(metadata["DownloadedAt"], at)
-    demand(updated <= downloaded, "DB was downloaded before its update")
-    demand(updated < next_update, "DB NextUpdate must follow UpdatedAt")
-    return updated, downloaded, next_update
-
-
-def db_freshness_error(updated, next_update, at):
-    if at - updated > timedelta(hours=24):
-        return "evidence outside preceding 24 hours"
-    if next_update <= at:
-        return "expired DB NextUpdate"
-    return None
-
-
 def check_db(metadata, at):
-    updated, _, next_update = db_timestamps(metadata, at)
-    error = db_freshness_error(updated, next_update, at)
-    demand(error is None, error)
-
-
-def atlas_db_context(candidate):
-    env = os.environ
-    demand(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_REPOSITORY") == ATLAS_REPOSITORY
-           and env.get("GITHUB_JOB") == "atlas-image", "DB exception requires the Atlas image job in the upstream repository")
-    revision = candidate["revision"]
-    demand(revision == env.get("GITHUB_SHA"), "DB exception revision differs from CI checkout")
-    workspace = env.get("GITHUB_WORKSPACE")
-    demand(workspace, "DB exception requires a CI workspace")
-    event, ref, workflow = (env.get(name, "") for name in ("GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_WORKFLOW_REF"))
-    version = candidate["version"]
-    prefix = f"{ATLAS_REPOSITORY}/.github/workflows/"
-
-    if event == "pull_request" and workflow == f"{prefix}knowledge-atlas.yml@{ref}":
-        payload = read_json(Path(env["GITHUB_EVENT_PATH"]))
-        pr = payload["pull_request"]
-        number = payload["number"]
-        head, base = pr["head"], pr["base"]
-        demand(type(number) is int and number > 0 and pr["number"] == number and ref == f"refs/pull/{number}/merge"
-               and head["repo"]["full_name"] == base["repo"]["full_name"] == ATLAS_REPOSITORY
-               and base["ref"] == env.get("GITHUB_BASE_REF") == "main" and head["ref"] == env.get("GITHUB_HEAD_REF"),
-               "DB exception requires the matching upstream PR to main")
-        demand((number == 220 and head["ref"] == "fix/knowledge-atlas-published-reads" and version == "0.10.1")
-               or (head["ref"] == ATLAS_RELEASE_BRANCH and version == "0.10.2"), "PR is outside the DB exception")
-    elif event == "workflow_dispatch" and workflow == f"{prefix}knowledge-atlas.yml@{ref}":
-        demand(ref == f"refs/heads/{ATLAS_RELEASE_BRANCH}" and version == "0.10.2",
-               "dispatch is outside the DB exception")
-    else:
-        demand(event in {"push", "workflow_dispatch"} and ref == "refs/heads/main"
-               and workflow == f"{prefix}release-please.yml@{ref}" and version == env.get("ATLAS_VERSION") == "0.10.2"
-               and env.get("ATLAS_TAG") == "knowledge-atlas-v0.10.2" and env.get("ATLAS_REVISION") == revision,
-               "publication is outside the DB exception")
-        # The release workflow fetches this exact tag before either gate invocation.
-        demand(git_commit(workspace, "FETCH_HEAD") == revision, "fetched Atlas release tag differs from candidate revision")
-
-    demand(git_commit(workspace, "HEAD") == revision, "DB exception revision differs from workspace HEAD")
-    return {"repository": ATLAS_REPOSITORY, "event": event, "ref": ref, "workflow": workflow,
-            "job": env["GITHUB_JOB"], "revision": revision, "version": version}
-
-
-def git_commit(workspace, ref):
-    return subprocess.check_output(["git", "-C", workspace, "rev-parse", "--verify", f"{ref}^{{commit}}"],
-                                   stderr=subprocess.DEVNULL, text=True, timeout=10).strip()
-
-
-def check_scan_db(db, at, producer, candidate):
-    metadata = db["metadata"]
-    if not (producer == "knowledge-atlas" and candidate["platform"] in {"linux/amd64", "linux/arm64"}
-            and at < adv.timestamp(ATLAS_DB_DEADLINE) and db["sha256"] == ATLAS_DB_SHA256
-            and metadata.get("UpdatedAt") == ATLAS_DB_UPDATED_AT and metadata.get("NextUpdate") == ATLAS_DB_NEXT_UPDATE):
-        check_db(metadata, at)
-        return None
-    updated, downloaded, next_update = db_timestamps(metadata, at)
-    if db_freshness_error(updated, next_update, at) is None:
-        return None
-    check_recent(db["fetched_at"], at)
-    demand(downloaded <= adv.timestamp(db["fetched_at"]), "DB evidence predates its download")
-    return {"id": ATLAS_DB_EXCEPTION, "expires_at": ATLAS_DB_DEADLINE, "sha256": ATLAS_DB_SHA256,
-            "waived_fields": ["UpdatedAt", "NextUpdate"], "ci": atlas_db_context(candidate)}
-
-
-def check_db_snapshot(directory, db):
-    base = directory / "cache/db"
-    demand(read_json(base / "metadata.json") == db["metadata"] and sha256(base / "trivy.db") == db["sha256"],
-           "DB snapshot mismatch")
+    demand(type(metadata["Version"]) is int and metadata["Version"] == 2, "incompatible Trivy DB schema")
+    check_recent(metadata["UpdatedAt"], at)
+    check_recent(metadata["DownloadedAt"], at)
+    demand(adv.timestamp(metadata["UpdatedAt"]) <= adv.timestamp(metadata["DownloadedAt"]),
+           "DB was downloaded before its update")
+    demand(adv.timestamp(metadata["NextUpdate"]) > at, "expired DB NextUpdate")
 
 
 def load_db(directory):
@@ -524,9 +434,7 @@ def scan(args, directory):
             def fetch_db():
                 download_db(binary, directory)
                 decision["db"] = load_db(directory)
-                exception = check_scan_db(decision["db"], now(), args.producer, candidate)
-                if exception is not None:
-                    decision["db_freshness_exception"] = exception
+                check_db(decision["db"]["metadata"], now())
                 return True
             if step("vulnerability DB", fetch_db):
                 step("Trivy scan", lambda: run_scanner(binary, directory))
@@ -595,12 +503,7 @@ def scan(args, directory):
     write_json(reports / "coverage.json", coverage)
     write_json(reports / "aliases.json", list(aliases.records.values()))
     if decision["db"]:
-        def recheck_db():
-            if "db_freshness_exception" in decision:
-                check_db_snapshot(directory, decision["db"])
-            exception = check_scan_db(decision["db"], now(), args.producer, candidate)
-            demand(exception == decision.get("db_freshness_exception"), "DB freshness exception changed during scan")
-        step("final DB freshness", recheck_db)
+        step("final DB freshness", lambda: check_db(decision["db"]["metadata"], now()))
     if decision["kev"]:
         step("final KEV freshness", lambda: check_recent(decision["kev"]["fetched_at"], now()))
     decision["errors"] = errors
@@ -653,15 +556,12 @@ def verify(args, directory):
                decision["kev"]["effective_url"] == decision["kev"]["source"] and decision["kev"]["sha256"] == evidence["kev.json"],
                "KEV evidence mismatch")
         db = decision["db"]
-        check_db_snapshot(directory, db)
+        demand(read_json(directory / "cache/db/metadata.json") == db["metadata"] and
+               sha256(directory / "cache/db/trivy.db") == db["sha256"], "DB snapshot mismatch")
         demand(inspect_image(args.image) == candidate, "destination image identity mismatch")
         checked_at = now()
         record["at"] = checked_at.isoformat()
-        exception = check_scan_db(db, checked_at, decision["producer"], candidate)
-        if exception is not None:
-            record["db_freshness_exception"] = exception
-        demand(exception == decision.get("db_freshness_exception")
-               and (exception is not None) == ("db_freshness_exception" in decision), "DB freshness exception mismatch")
+        check_db(db["metadata"], checked_at)
         check_recent(db["fetched_at"], checked_at)
         check_recent(decision["kev"]["fetched_at"], checked_at)
         record.update(status="pass", image_id=candidate["id"], archive_sha256=decision["archive_sha256"])
