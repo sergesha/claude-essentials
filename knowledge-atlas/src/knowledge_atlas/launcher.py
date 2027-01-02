@@ -9,7 +9,7 @@ from .contracts import AtlasError,RuntimeConfig,ServiceContext
 from .locks import FileLock,is_locked
 from .http_api import create_app,write_private
 from .client import AtlasClient
-from .operations import initialize_service_storage
+from .operations import SERVICE_STARTUP_SECONDS, initialize_service_storage, retry_startup_registry
 from .providers.base import ProviderError
 from .providers.config import resolve_profiles
 
@@ -62,8 +62,8 @@ def service_context(config):
 def ensure_service(config):
     context=service_context(config)
     root=context.service_root
-    initialize_service_storage(context)
-    deadline=time.monotonic()+20
+    deadline=time.monotonic()+SERVICE_STARTUP_SECONDS
+    retry_startup_registry(deadline, initialize_service_storage, context)
     while True:
         try:
             with FileLock(root/'startup.lock'):
@@ -74,7 +74,8 @@ def ensure_service(config):
                 path=root/'launch-config.json'
                 write_private(path,json.dumps(config))
                 with (root/'service.log').open('ab') as log:
-                    process=subprocess.Popen([sys.executable,'-m','knowledge_atlas.cli','serve','--config',str(path)],
+                    process=subprocess.Popen([sys.executable,'-m','knowledge_atlas.cli','serve','--config',str(path),
+                                              '--startup-deadline',str(deadline)],
                         stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True,
                         env={**os.environ,'PYTHONPATH':str(Path(__file__).resolve().parent.parent)})
                 while time.monotonic()<deadline:
@@ -89,10 +90,10 @@ def ensure_service(config):
             time.sleep(.05)
 
 
-def serve_service(config):
+def serve_service(config, *, deadline=None):
     import signal
     import threading
-    app=create_app(service_context(config)).start()
+    app=create_app(service_context(config)).start(deadline=deadline)
     stopping=threading.Event()
     def stop_signal(*_):stopping.set()
     signal.signal(signal.SIGTERM,stop_signal)

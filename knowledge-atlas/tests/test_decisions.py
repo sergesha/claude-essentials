@@ -325,7 +325,7 @@ def test_interrupted_acceptance_requires_explicit_resume_with_original_attributi
     mutation = replace(ctx.request, atlas_id=atlas_id)
     register_atlas(ctx.service, atlas_id, store.base)
     # Drive the worker at the exact crash boundary. Both clients use the real HTTP admission path.
-    monkeypatch.setattr(Dispatcher, 'start', lambda self: None)
+    monkeypatch.setattr(Dispatcher, 'start', lambda self, **kwargs: None)
     app = create_app(ctx.service).start()
     status, submitted = raw(app, mutation.action, asdict(mutation))
     assert status == 202

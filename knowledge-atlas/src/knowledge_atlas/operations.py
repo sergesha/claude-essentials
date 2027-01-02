@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 from stat import S_ISDIR
 import tempfile
+import time
 import uuid
 
 from .contracts import ActionRequest, ActionResult, AtlasError, OperationRecord, ServiceContext, require_canonical_uuid
@@ -21,6 +22,7 @@ from .project_registry import graph_endpoint, project_database, project_configur
 
 
 PATH_ACTIONS = frozenset(('atlas.create', 'archive.restore'))
+SERVICE_STARTUP_SECONDS = 20
 
 REGISTRY_SCHEMA = (
     'CREATE TABLE atlases (atlas_id TEXT PRIMARY KEY NOT NULL, path TEXT NOT NULL UNIQUE, '
@@ -39,6 +41,23 @@ def _sqlite_busy(error):
     # Extended result codes retain the primary code in the low byte.
     return isinstance(error, sqlite3.OperationalError) and (
         getattr(error, 'sqlite_errorcode', 0) & 0xFF) == sqlite3.SQLITE_BUSY
+
+
+def retry_startup_registry(deadline, operation, *args):
+    from .storage import bound_sqlite_wait
+
+    with bound_sqlite_wait(deadline):
+        while True:
+            try:
+                return operation(*args)
+            except (AtlasError, sqlite3.OperationalError) as error:
+                cause = error.__cause__ if isinstance(error, AtlasError) and error.code == 'busy' else error
+                if not _sqlite_busy(cause):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= .05:
+                    raise AtlasError('busy', 'service startup timed out waiting for the SQLite registry lock', 409) from cause
+                time.sleep(.05)
 
 
 def _verify_registry(db):
@@ -128,8 +147,9 @@ def initialize_service_storage(context):
 
 @contextmanager
 def database(context):
+    from .storage import sqlite_wait
     path = _current_registry(context)
-    connection = sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True, timeout=10)
+    connection = sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True, timeout=sqlite_wait())
     connection.row_factory = sqlite3.Row
     try:
         with connection:
@@ -540,12 +560,16 @@ class Dispatcher:
         self.wakeup = threading.Event()
         self.thread = None
 
-    def start(self):
-        import threading
-        if self.thread is not None and self.thread.is_alive(): return
+    def prepare_start(self):
         if (self.context.service_root / 'attempts').exists():
             with _archive_staging_lock(self.context):
                 _retained_archive_bytes(self.context)
+
+    def start(self, *, prepared=False):
+        import threading
+        if self.thread is not None and self.thread.is_alive(): return
+        if not prepared:
+            self.prepare_start()
         self.stopping.clear()
         self.thread = threading.Thread(target=self._loop, name='atlas-dispatcher', daemon=True)
         self.thread.start()

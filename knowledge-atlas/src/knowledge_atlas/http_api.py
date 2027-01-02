@@ -8,10 +8,12 @@ from pathlib import Path
 import secrets
 import re
 import threading
+import time
 from . import __version__
 from .api_models import parse_request, schema
 from .contracts import ATTRIBUTION_CHANNELS, ActionContext, AtlasError
-from .operations import initialize_service_storage, Dispatcher, inspect_operation, resume, submit
+from .operations import (SERVICE_STARTUP_SECONDS, Dispatcher, initialize_service_storage,
+                         inspect_operation, resume, retry_startup_registry, submit)
 from .locks import FileLock
 from .providers.base import ProviderError
 from .atomic import write_private
@@ -58,11 +60,14 @@ class LocalApp:
         self.stopping=False
         self.shutdown_lock=threading.Lock()
 
-    def start(self):
-        initialize_service_storage(self.context)
-        os.chmod(self.context.service_root,0o700)
+    def start(self, *, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + SERVICE_STARTUP_SECONDS
+        retry_startup_registry(deadline, initialize_service_storage, self.context)
         self.lock.__enter__()
         try:
+            retry_startup_registry(deadline, self.dispatcher.prepare_start)
+            os.chmod(self.context.service_root,0o700)
             token_path=self.context.service_root/'token'
             self.token = secrets.token_urlsafe(32)
             write_private(token_path,self.token)
@@ -151,7 +156,7 @@ class LocalApp:
             self.server=LocalHTTPServer(('127.0.0.1',0),Handler)
             self.endpoint='http://127.0.0.1:'+str(self.server.server_port)
             write_private(self.context.service_root/'discovery.json',json.dumps({'version':__version__,'endpoint':self.endpoint,'pid':os.getpid()}))
-            self.dispatcher.start()
+            self.dispatcher.start(prepared=True)
             self.thread=threading.Thread(target=self.server.serve_forever,daemon=True)
             self.thread.start()
             return self

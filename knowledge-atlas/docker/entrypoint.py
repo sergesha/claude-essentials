@@ -24,7 +24,8 @@ from knowledge_atlas.http_api import write_private
 from knowledge_atlas.client import AtlasClient
 from knowledge_atlas.contracts import AtlasError
 from knowledge_atlas.launcher import service_context
-from knowledge_atlas.operations import check_service_storage, initialize_service_storage, read_registry
+from knowledge_atlas.operations import (SERVICE_STARTUP_SECONDS, check_service_storage,
+                                        initialize_service_storage, read_registry, retry_startup_registry)
 from knowledge_atlas.storage import check_graph_state, directory_lock
 from knowledge_atlas.providers.base import ProviderError
 from knowledge_atlas.providers.config import default_profiles, resolve_profiles
@@ -262,13 +263,17 @@ def start_components(runtime, data):
     config = {'service_root': str(data / 'service'), 'runtime': {'runtime_root': str(runtime)},
               'configuration': {'project_data_root': str(data), 'profiles': profiles, 'graph': {'url': 'http://127.0.0.1:9403'}}}
     service = service_context(config)
-    check_service_storage(service)
-    if needs_graph_init(data / 'graph'):
-        endpoint = config['configuration']['graph']['url']
-        with read_registry(service) as db:
-            if db is not None and db.execute('SELECT 1 FROM projection_owners WHERE endpoint=? LIMIT 1',
-                                             (endpoint,)).fetchone():
-                raise ValueError('managed graph storage is missing or incomplete for a retained projection')
+    def check_deployment_storage():
+        check_service_storage(service)
+        if needs_graph_init(data / 'graph'):
+            endpoint = config['configuration']['graph']['url']
+            with read_registry(service) as db:
+                if db is not None and db.execute('SELECT 1 FROM projection_owners WHERE endpoint=? LIMIT 1',
+                                                 (endpoint,)).fetchone():
+                    raise ValueError('managed graph storage is missing or incomplete for a retained projection')
+
+    preflight_deadline = time.monotonic() + SERVICE_STARTUP_SECONDS
+    retry_startup_registry(preflight_deadline, check_deployment_storage)
     retained_config = data / 'service-config.json'
     if retained_config.is_symlink():
         raise ValueError('unsupported retained service configuration')
@@ -288,7 +293,7 @@ def start_components(runtime, data):
     check_packaged_runtime(SEED, runtime)
     for name in sorted({profile['provider'] for profile in profiles.values()}):
         verify_provider(runtime / 'providers' / name / 'node_modules/.bin' / name, name, provider_version(name))
-    initialize_service_storage(service)
+    retry_startup_registry(preflight_deadline, initialize_service_storage, service)
     write_private(data / 'service-config.json', json.dumps(config))
     python = runtime / 'python/bin/python'
     profile = PACKAGE / 'runtime/embedding-profile.json'
@@ -320,9 +325,9 @@ def start_components(runtime, data):
         graph_process = supervisor.launch('graph', graph + ['serve'], env)
         supervisor.ready(graph_process, 'http://127.0.0.1:9403/api/v1/health')
         supervisor.ready_vectorlink(graph_log_start, graph_deadline)
-        supervisor.launch('service', [sys.executable, '-m', 'knowledge_atlas.cli', 'serve',
-                                    '--config', data / 'service-config.json'], env)
         deadline = time.monotonic() + 30
+        supervisor.launch('service', [sys.executable, '-m', 'knowledge_atlas.cli', 'serve',
+                                    '--config', data / 'service-config.json', '--startup-deadline', str(deadline)], env)
         while True:
             supervisor.check()
             try:

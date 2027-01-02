@@ -1,5 +1,6 @@
 """On-disk boundaries shared by service startup and Atlas-owned stores."""
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 import fcntl
 import json
@@ -18,6 +19,21 @@ FORMAT = 3
 _PROBE_PROGRAM = Path(__file__).with_name('_sqlite_probe.py')
 _PROBE_PROTOCOL = b'atlas-sqlite-probe/2\n'
 _HEADER_INSPECTION_SECONDS = 10
+_sqlite_deadline = ContextVar('sqlite_startup_deadline', default=None)
+
+
+@contextmanager
+def bound_sqlite_wait(deadline):
+    token = _sqlite_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _sqlite_deadline.reset(token)
+
+
+def sqlite_wait(default=10):
+    deadline = _sqlite_deadline.get()
+    return default if deadline is None else min(default, max(0, deadline - time.monotonic()))
 
 
 @contextmanager
@@ -146,7 +162,7 @@ def _read_snapshot(path, original):
             # format again. Writers can keep committing while this helper exits.
             _inspect_header(path, original)
             _current_identity(path, original)
-        with closing(sqlite3.connect(uri + '?mode=ro', uri=True, timeout=10)) as db:
+        with closing(sqlite3.connect(uri + '?mode=ro', uri=True, timeout=sqlite_wait())) as db:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
             try:
@@ -201,7 +217,8 @@ def validate_database(path, validate, *, recover=False):
         with directory_lock(path.parent):
             if pair != _journal_pair(path, original):
                 continue  # Validate the new committed original before admitting a writer.
-            with closing(sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True)) as current:
+            with closing(sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True,
+                                         timeout=sqlite_wait(5))) as current:
                 current.execute('PRAGMA schema_version').fetchone()
             return
     raise ValueError(f'{path.name} changed repeatedly during recovery validation')

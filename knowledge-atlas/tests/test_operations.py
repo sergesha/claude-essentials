@@ -257,15 +257,16 @@ def test_dispatcher_retries_a_busy_registry(tmp_path, monkeypatch):
     dispatcher.start()
     try:
         registry = context.service_root / 'operations.sqlite3'
+        original = registry.read_bytes()
         with closing(connect(registry)) as writer:
             writer.execute('BEGIN EXCLUSIVE')
-            original = registry.read_bytes()
             allow_scan.set()
             assert observed.wait(timeout=10)
             row = writer.execute('SELECT state, attempt FROM operations WHERE operation_id=?',
                                  (queued.operation_id,)).fetchone()
             assert row == ('queued', queued.attempt)
-            assert registry.read_bytes() == original
+            # Only the locking connection may inspect the inode in this process.
+            assert writer.serialize() == original
             assert not (tmp_path / 'atlas').exists()
         assert contention[0] == ('busy', sqlite3.SQLITE_BUSY)
         dispatcher.wakeup.set()
@@ -276,6 +277,80 @@ def test_dispatcher_retries_a_busy_registry(tmp_path, monkeypatch):
         allow_scan.set()
         dispatcher.wakeup.set()
         dispatcher.thread.join(timeout=10)
+
+
+@pytest.mark.parametrize('expires', [False, True])
+def test_service_startup_handles_sqlite_lock_during_archive_reconciliation(tmp_path, monkeypatch, expires):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    import sqlite3
+    import threading
+
+    from knowledge_atlas import http_api, operations
+    from knowledge_atlas.client import AtlasClient
+    from knowledge_atlas.locks import FileLock
+
+    context = ServiceContext(tmp_path / 'service')
+    queued = submit(context, request(path=str(tmp_path / 'atlas')))
+    assert (context.service_root / 'attempts').is_dir()
+    registry = context.service_root / 'operations.sqlite3'
+    original = registry.read_bytes()
+    check = operations._retained_archive_bytes
+    connect = sqlite3.connect
+    at_reconciliation = threading.Event()
+    locked = threading.Event()
+    saw_busy = threading.Event()
+
+    def observe_reconciliation(service):
+        at_reconciliation.set()
+        assert locked.wait(timeout=10)
+        try:
+            return check(service)
+        except AtlasError as error:
+            assert getattr(error.__cause__, 'sqlite_errorcode', None) == sqlite3.SQLITE_BUSY
+            saw_busy.set()
+            raise
+
+    def connect_for_test(*args, **kwargs):
+        if threading.current_thread().name.startswith('atlas-startup-test'):
+            kwargs['timeout'] = 0
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(operations, '_retained_archive_bytes', observe_reconciliation)
+    monkeypatch.setattr(sqlite3, 'connect', connect_for_test)
+    monkeypatch.setattr(http_api, 'SERVICE_STARTUP_SECONDS', 5, raising=False)
+    app = http_api.create_app(context)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='atlas-startup-test') as executor:
+        started = executor.submit(app.start)
+        try:
+            assert at_reconciliation.wait(timeout=10)
+            with closing(connect(registry)) as writer:
+                writer.execute('BEGIN EXCLUSIVE')
+                locked.set()
+                assert saw_busy.wait(timeout=10)
+                assert not (context.service_root / 'discovery.json').exists()
+                assert not (context.service_root / 'token').exists()
+                assert writer.serialize() == original
+                if expires:
+                    with pytest.raises(AtlasError, match='timed out waiting for the SQLite registry lock') as failure:
+                        started.result(timeout=10)
+                    assert failure.value.code == 'busy'
+        finally:
+            locked.set()
+        if expires:
+            assert registry.read_bytes() == original
+            assert inspect_operation(context, queued.operation_id).state == 'queued'
+            with FileLock(context.service_root / 'service.lock'), operations._archive_staging_lock(context):
+                pass
+            app = http_api.create_app(context).start()
+        else:
+            assert started.result(timeout=10) is app
+        try:
+            assert AtlasClient(context.service_root).verify_ready()
+            result = wait_for(context, queued.operation_id, 'succeeded')
+            assert result.attempt == queued.attempt
+        finally:
+            app.stop(wait=True)
 
 
 def test_stale_empty_atlas_request_has_no_canonical_effect(tmp_path):
