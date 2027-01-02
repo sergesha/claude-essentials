@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.2](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.10.1...knowledge-atlas-v0.10.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **knowledge-atlas:** serve published knowledge directly, requiring new projects and format 5 archives ([#220](https://github.com/sergesha/claude-essentials/issues/220)) ([d071ce2](https://github.com/sergesha/claude-essentials/commit/d071ce2981fdd69e761e3d820dad3b791ee1a142))
+
 ## [0.10.1](https://github.com/sergesha/claude-essentials/compare/knowledge-atlas-v0.10.0...knowledge-atlas-v0.10.1) (2026-12-31)
 
 
