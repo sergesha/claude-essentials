@@ -6,7 +6,7 @@ from pathlib import Path
 import uuid
 import zipfile
 import pytest
-from acceptance_fixture import review_acceptance
+from acceptance_fixture import replace_publication_receipt, review_acceptance
 from knowledge_atlas.core.archive import export_atlas, restore_atlas
 from knowledge_atlas.core.git_store import GitStore, git
 from knowledge_atlas.core.publication import Publications
@@ -40,7 +40,8 @@ def portable(tmp_path,monkeypatch):
 
     def projection(content, owner=None):
         records = records_for((owner or store).read(content), content)
-        chunks = chunks_for(records, profile_path, tokenizer, formatter)
+        from knowledge_atlas.core.serving import chunk_manifest
+        chunks = chunks_for([row for row in records if row['kind'] != 'source'], profile_path, tokenizer, formatter)
         artifacts = {}
         for chunk in chunks:
             text = 'title: none | text: ' + chunk['text']
@@ -49,7 +50,8 @@ def portable(tmp_path,monkeypatch):
                                  'input':text,'input_sha256':digest,'raw768':[1.0]+[0.0]*767}
         return {'content_commit':content,'graph_commit':'controlled-'+content,'search_checkpoint':'controlled-'+content,
                 'database':'admin/fixture','ready':True,'profile_id':profile['profile_id'],
-                'record_count':len(records),'chunk_count':len(chunks),'vector_artifacts':artifacts}
+                'record_count':len(records),'chunk_count':len(chunks),'vector_artifacts':artifacts,
+                'projection_scope':'knowledge','serving_chunks':chunk_manifest(chunks)}
     from knowledge_atlas import runtime
     monkeypatch.setattr(runtime, '_assets', lambda:assets)
     monkeypatch.setattr(decisions,'_assets',lambda:assets)
@@ -82,15 +84,65 @@ def with_decisions(portable,tmp_path):
 def test_decision_roundtrip_without_service_db(portable,tmp_path):
     with_decisions(portable,tmp_path)
     path=tmp_path/'atlas.zip'; manifest=archive(portable,path)
-    assert manifest['format']==4
+    assert manifest['format']==5
     assert len(manifest['decisions']['entries'][manifest['root_package_id']])==4
     restored=restore_atlas(path,tmp_path/'restored')
     assert {item['receipt']['action'] for item in decision_inventory(restored)}=={'accept','reject','revise'}
     assert decision_inventory(restored)==decision_inventory(portable[0])
     assert Publications(restored).ready()==Publications(portable[0]).ready()
+    assert Publications(restored).serving_state(portable[3])['receipt']['accepted_at'] == '2026-11-13T01:00:00Z'
     for item in decision_inventory(restored):
         assert restored.closure(item['commit'])
     assert not list(restored.base.rglob('operations.sqlite3'))
+
+
+@pytest.mark.parametrize('damage', ['outside-ready', 'wrong-target', 'missing', 'altered-knowledge'])
+def test_restore_validates_published_membership_and_reviewed_knowledge(portable, tmp_path, damage):
+    from knowledge_atlas.core import serving
+    from knowledge_atlas.core.publication import commit_files
+
+    store, _, _, publication, _, _ = portable
+    pubs = Publications(store)
+    original = tmp_path / 'original.zip'
+    manifest = archive(portable, original)
+    receipt = pubs.read(publication)
+    content = receipt['content_commit']
+    membership = pubs.published_refs + publication
+    if damage == 'missing':
+        git(store.root, 'update-ref', '-d', membership)
+    elif damage == 'wrong-target':
+        git(store.root, 'update-ref', membership, content, publication)
+    else:
+        state = serving.read(store, publication)
+        if damage == 'altered-knowledge':
+            wiki = next(row for row in state['records'].values() if row['kind'] == 'wiki')
+            wiki['text'] = 'Unreviewed replacement'
+        wrapper = commit_files(store.root, content, {
+            'publication.json': receipt, serving.FILENAME: state,
+        }, [content], 'Untrusted archived wrapper')
+        git(store.root, 'update-ref', pubs.published_refs + wrapper, wrapper)
+        if damage == 'altered-knowledge':
+            git(store.root, 'update-ref', '-d', membership)
+            git(store.root, 'update-ref', pubs.ref, wrapper, publication)
+            manifest['ready'] = wrapper
+
+    bundle = tmp_path / 'updated.bundle'
+    git(store.root, 'bundle', 'create', str(bundle), '--all')
+    raw = bundle.read_bytes()
+    manifest['sha256']['root.bundle'] = hashlib.sha256(raw).hexdigest()
+    corrupted = tmp_path / 'corrupted.zip'
+    with zipfile.ZipFile(original) as source, zipfile.ZipFile(corrupted, 'w') as target:
+        for name in source.namelist():
+            contents = {'root.bundle': raw, 'archive.json': json.dumps(manifest)}
+            target.writestr(name, contents[name] if name in contents else source.read(name))
+    expected = {'outside-ready': 'refs disagree with the READY chain',
+                'wrong-target': 'membership points at a different version',
+                'missing': 'lacks its exact published membership',
+                'altered-knowledge': 'differs from reviewed content'}[damage]
+    destination = tmp_path / 'restore'
+    with pytest.raises(ValueError, match=expected):
+        restore_atlas(corrupted, destination)
+    assert not destination.exists()
 
 
 def test_missing_decision_object_rejected(portable,tmp_path):
@@ -107,7 +159,7 @@ def test_missing_decision_object_rejected(portable,tmp_path):
 
 
 @pytest.mark.parametrize('manifest', [
-    '{"format":3}', '{"format":5}', '{"format":4.0}', '{"format":"4"}', '{}',
+    '{"format":4}', '{"format":6}', '{"format":5.0}', '{"format":"5"}', '{}',
     '{"format":3,"format":4}',
 ])
 def test_reject_unsupported_format_before_restore(tmp_path, manifest):
@@ -119,19 +171,57 @@ def test_reject_unsupported_format_before_restore(tmp_path, manifest):
         package.writestr('archive.json', manifest)
     original = path.read_bytes()
     destination = tmp_path / 'unused' / 'atlas'
-    with pytest.raises(ValueError, match='unsupported archive format|duplicate'):
-        restore_atlas(path, destination)
+    unsupported_version = manifest in ('{"format":4}', '{"format":6}')
+    if unsupported_version:
+        with pytest.raises(AtlasError, match='unsupported_atlas_format'):
+            restore_atlas(path, destination)
+    else:
+        with pytest.raises(ValueError, match='invalid archive format|duplicate'):
+            restore_atlas(path, destination)
 
     service = ServiceContext(tmp_path / 'service')
     request = ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
                             payload={'archive': str(path), 'path': str(destination)})
-    with pytest.raises(AtlasError, match='invalid_archive'):
+    with pytest.raises(AtlasError) as caught:
         submit(service, request)
+    assert caught.value.code == ('unsupported_atlas_format' if unsupported_version else 'invalid_archive')
     with database(service) as db:
         assert db.execute('SELECT count(*) FROM operations').fetchone()[0] == 0
     assert not list((service.service_root / 'attempts').iterdir())
     assert not destination.parent.exists()
     assert path.read_bytes() == original
+
+
+def test_restore_rejects_out_of_order_acceptance_in_current_format(portable, tmp_path, monkeypatch):
+    store, _, _, first, profile, projection = portable
+    original = tmp_path / 'original.zip'
+    manifest = archive(portable, original)
+    pubs = Publications(store)
+    content = pubs.read(first)['content_commit']
+    proposal = propose_records(store, content, [], actor='Fixture', method='Review',
+        reason='Test ordering at restore', recorded_at='2026-11-13T02:00:00Z', base_publication=first)
+    with monkeypatch.context() as bypass:
+        bypass.setattr(Publications, '_check_acceptance_time', lambda *_: None)
+        accepted = review_acceptance(pubs, proposal, {'decision': 'accept', 'kind': 'synthetic',
+            'actor': 'Fixture', 'reason': 'Out of order acceptance',
+            'accepted_at': '2026-11-13T00:59:59Z', 'base_publication': first}, profile)
+        manifest['ready'] = pubs.publish(accepted, projection)
+
+    bundle = tmp_path / 'root.bundle'
+    git(store.root, 'bundle', 'create', str(bundle), '--all')
+    data = bundle.read_bytes()
+    manifest['sha256']['root.bundle'] = hashlib.sha256(data).hexdigest()
+    manifest['decisions']['entries'][manifest['root_package_id']] = decision_inventory(store)
+    corrupted = tmp_path / 'unordered.zip'
+    with zipfile.ZipFile(original) as before, zipfile.ZipFile(corrupted, 'w') as after:
+        replacements = {'archive.json': json.dumps(manifest), 'root.bundle': data}
+        for name in before.namelist():
+            after.writestr(name, replacements[name] if name in replacements else before.read(name))
+
+    destination = tmp_path / 'restore'
+    with pytest.raises(ValueError, match='accepted_at precedes the base publication'):
+        restore_atlas(corrupted, destination)
+    assert not destination.exists()
 
 
 def test_restore_refuses_existing_destination(portable,tmp_path):
@@ -155,6 +245,7 @@ def test_restored_documents_replay_without_inference(portable,tmp_path):
 
 def test_rebuild_maps_oldest_first_without_changing_history(portable,tmp_path):
     from knowledge_atlas.core.archive import rebuild_projections
+    from knowledge_atlas.core.reader import projection_receipt
     with_decisions(portable,tmp_path)
     store=portable[0];pubs=Publications(store);ready=pubs.ready()
     previous=pubs.read(ready)['previous_publication']
@@ -164,12 +255,23 @@ def test_rebuild_maps_oldest_first_without_changing_history(portable,tmp_path):
             built.append(content)
             return {**portable[5](content),'graph_commit':'rebuilt-'+content,'search_checkpoint':'rebuilt-'+content}
     result=rebuild_projections(store,ControlledProjection())
-    mapping=json.loads((store.base/'rebuilt-projections.json').read_text())
+    generation = Path(result['binding_directory'])
+    rebuilt_ready = json.loads((generation / (ready + '.json')).read_text())['projection']
     assert built==[pubs.read(previous)['content_commit'],pubs.read(ready)['content_commit']]
     assert result['ready']==ready
-    assert mapping[ready]['graph_commit'].startswith('rebuilt-')
+    assert rebuilt_ready['graph_commit'].startswith('rebuilt-')
     assert pubs.ready()==ready
     assert pubs.read(ready)['graph_commit'].startswith('controlled-')
+    # The selected binding does not read other publications in the generation.
+    (generation / (ready + '.json')).write_text('unavailable')
+    original = pubs.read(previous)
+    selected_file = generation / (previous + '.json')
+    selected = json.loads(selected_file.read_text())
+    assert projection_receipt(store, previous, original)['graph_commit'] == selected['projection']['graph_commit']
+    for field in ('package_id', 'publication'):
+        selected_file.write_text(json.dumps({**selected, field: uuid.uuid4().hex}))
+        with pytest.raises(ValueError, match='belongs to a different project or publication'):
+            projection_receipt(store, previous, original)
 
 
 def test_restore_registers_only_after_rebuild(portable,tmp_path,monkeypatch):
@@ -339,7 +441,7 @@ def test_concurrent_restore_stages_outside_transaction(tmp_path, monkeypatch):
     source = tmp_path / 'exports' / 'fixture.zip'
     source.parent.mkdir()
     with zipfile.ZipFile(source, 'w') as package:
-        package.writestr('archive.json', '{"format":4}')
+        package.writestr('archive.json', '{"format":5}')
     service = ServiceContext(tmp_path / 'service')
     with operations.database(service):
         pass
@@ -374,7 +476,7 @@ def test_restore_staging_quota_and_terminal_cleanup(tmp_path, monkeypatch):
 
     path = tmp_path / 'incomplete.zip'
     with zipfile.ZipFile(path, 'w') as package:
-        package.writestr('archive.json', '{"format":4}')
+        package.writestr('archive.json', '{"format":5}')
     service = ServiceContext(tmp_path / 'service')
     requests = [ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
                               payload={'archive': str(path), 'path': str(tmp_path / str(i))})
@@ -408,7 +510,7 @@ def test_unsupported_restore_resume_preserves_input(tmp_path):
 
     path = tmp_path / 'fixture.zip'
     with zipfile.ZipFile(path, 'w') as package:
-        package.writestr('archive.json', '{"format":4}')
+        package.writestr('archive.json', '{"format":5}')
     service = ServiceContext(tmp_path / 'service')
     request = ActionRequest('archive.restore', request_id=str(uuid.uuid4()),
                             payload={'archive': str(path), 'path': str(tmp_path / 'restored')})
@@ -439,7 +541,7 @@ def test_restore_reconciles_retained_inputs_on_start(tmp_path):
 
     path = tmp_path / 'fixture.zip'
     with zipfile.ZipFile(path, 'w') as package:
-        package.writestr('archive.json', '{"format":4}')
+        package.writestr('archive.json', '{"format":5}')
     service = ServiceContext(tmp_path / 'service')
     states = ('interrupted', 'succeeded', 'failed')
     inputs = []
@@ -558,7 +660,8 @@ def test_restore_root_publication_owner(portable, tmp_path, monkeypatch, wrong_o
 
 
 @pytest.mark.parametrize('damage', ['unmarked-parent', 'missing-project-manifest', 'missing-receipt', 'missing-vectors', 'corrupt-vector', 'missing-one-vector',
-                                    'missing-child-inventory', 'forged-child-decision'])
+                                    'missing-child-inventory', 'forged-child-decision',
+                                    'substituted-child-decision-ref', 'unrelated-child-membership', 'candidate-only-child-membership'])
 def test_staged_child_history_is_verified(portable, tmp_path, damage):
     from knowledge_atlas.core.publication import commit_files
     from test_packages import layout, selection
@@ -585,6 +688,16 @@ def test_staged_child_history_is_verified(portable, tmp_path, damage):
             del entries[child_id]
         else:
             entries[child_id][0]['receipt']['actor'] = 'Substitution'
+    elif damage == 'substituted-child-decision-ref':
+        accepted = next(entry for entry in decision_inventory(child) if entry['receipt']['action'] == 'accept')
+        rejected = next(entry for entry in decision_inventory(child) if entry['receipt']['action'] == 'reject')
+        git(child.root, 'update-ref', accepted['ref'], rejected['commit'], accepted['commit'])
+    elif damage in ('unrelated-child-membership', 'candidate-only-child-membership'):
+        unrelated = commit_files(child.root, wrapper, {}, [content], 'Unrelated wrapper of the same review')
+        git(child.root, 'update-ref', '-d', child_pubs.ref, wrapper)
+        git(child.root, 'update-ref', child_pubs.published_refs + unrelated, unrelated)
+        if damage == 'candidate-only-child-membership':
+            layout(parent, selection(parent, child, unrelated))
     else:
         if damage == 'unmarked-parent':
             unmarked = commit_files(child.root, proposal, {'package.json':{'package_id':child_id}},
@@ -605,7 +718,7 @@ def test_staged_child_history_is_verified(portable, tmp_path, damage):
                 receipt['vector_artifacts'].popitem()
             else:
                 next(iter(receipt['vector_artifacts'].values()))['raw768'] = [0]
-            bad = commit_files(child.root, content, {'publication.json':receipt}, [content], 'Bad vectors')
+            bad = replace_publication_receipt(child_pubs, wrapper, receipt, 'Bad vectors')
         git(child.root, 'update-ref', 'refs/fixture/history', bad)
     changed = {}
     if damage not in ('missing-child-inventory', 'forged-child-decision'):
@@ -614,12 +727,23 @@ def test_staged_child_history_is_verified(portable, tmp_path, damage):
         git(child.root, 'bundle', 'create', str(bundle), '--all')
         changed[name] = bundle.read_bytes()
         inventory['sha256'][name] = hashlib.sha256(changed[name]).hexdigest()
+    if damage == 'candidate-only-child-membership':
+        bundle = tmp_path/'parent.bundle'
+        git(parent.root, 'bundle', 'create', str(bundle), '--all')
+        changed['root.bundle'] = bundle.read_bytes()
+        inventory['sha256']['root.bundle'] = hashlib.sha256(changed['root.bundle']).hexdigest()
     path = tmp_path/'changed.zip'
     with zipfile.ZipFile(original) as source, zipfile.ZipFile(path, 'w') as target:
         for name in source.namelist():
             target.writestr(name, json.dumps(inventory) if name == 'archive.json' else changed.get(name, source.read(name)))
     original_bytes = path.read_bytes()
-    with pytest.raises(ValueError):
+    expected_error = {'unrelated-child-membership': 'refs disagree with the READY chain',
+                      'candidate-only-child-membership': 'refs disagree with the READY chain',
+                      'missing-vectors': 'incomplete archived vector evidence',
+                      'missing-one-vector': 'incomplete archived vector evidence',
+                      'corrupt-vector': '768D vectors',
+                      'substituted-child-decision-ref': 'matching acceptance decision'}.get(damage)
+    with pytest.raises(ValueError, match=expected_error):
         restore_atlas(path, tmp_path/'restored')
     assert not (tmp_path/'restored').exists()
     assert path.read_bytes() == original_bytes
@@ -670,8 +794,8 @@ def test_invalid_projection_receipts_rejected_before_archive_exposure(portable, 
     inventory = archive(portable, original)
     receipt = pubs.read(selected)
     content = receipt['content_commit']
-    bad = commit_files(owner.root, content, {'publication.json':{**receipt, **fields}},
-                       [content], 'Inconsistent projection receipt')
+    bad = replace_publication_receipt(pubs, selected, {**receipt, **fields}, 'Inconsistent projection receipt')
+    git(owner.root, 'update-ref', pubs.published_refs + bad, bad)
     if location == 'ready':
         git(root.root, 'update-ref', pubs.ref, bad, selected)
         inventory['ready'] = bad

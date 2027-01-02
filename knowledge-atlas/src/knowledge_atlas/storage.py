@@ -1,5 +1,6 @@
 """On-disk boundaries shared by service startup and Atlas-owned stores."""
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 import fcntl
 import json
@@ -17,6 +18,22 @@ import time
 FORMAT = 3
 _PROBE_PROGRAM = Path(__file__).with_name('_sqlite_probe.py')
 _PROBE_PROTOCOL = b'atlas-sqlite-probe/2\n'
+_HEADER_INSPECTION_SECONDS = 10
+_sqlite_deadline = ContextVar('sqlite_startup_deadline', default=None)
+
+
+@contextmanager
+def bound_sqlite_wait(deadline):
+    token = _sqlite_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _sqlite_deadline.reset(token)
+
+
+def sqlite_wait(default=10):
+    deadline = _sqlite_deadline.get()
+    return default if deadline is None else min(default, max(0, deadline - time.monotonic()))
 
 
 @contextmanager
@@ -37,12 +54,14 @@ def _snapshot_identity(path):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def _probe(*args):
+def _probe(*args, timeout=None):
     # A raw open/close in an SQLite host process can release the POSIX locks
     # of another connection to the same inode.
     try:
         result = subprocess.run([sys.executable, '-I', '-B', '-S', _PROBE_PROGRAM, *args],
-                                stdin=subprocess.DEVNULL, capture_output=True)
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError('SQLite inspection helper timed out') from error
     except OSError as error:
         raise RuntimeError(f'SQLite inspection helper could not start: {error}') from error
     if result.stdout == _PROBE_PROTOCOL:
@@ -87,10 +106,10 @@ def _verify_header(path, identity):
 
 
 def _inspect_header(path, original):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + _HEADER_INSPECTION_SECONDS
     while True:
         try:
-            reply = _probe('header', path)
+            reply = _probe('header', path, timeout=max(0, deadline - time.monotonic()))
         except FileNotFoundError as error:
             raise ValueError(f'{path.name} disappeared during inspection') from error
         if reply != b'changed':
@@ -143,7 +162,7 @@ def _read_snapshot(path, original):
             # format again. Writers can keep committing while this helper exits.
             _inspect_header(path, original)
             _current_identity(path, original)
-        with closing(sqlite3.connect(uri + '?mode=ro', uri=True, timeout=10)) as db:
+        with closing(sqlite3.connect(uri + '?mode=ro', uri=True, timeout=sqlite_wait())) as db:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
             try:
@@ -198,7 +217,8 @@ def validate_database(path, validate, *, recover=False):
         with directory_lock(path.parent):
             if pair != _journal_pair(path, original):
                 continue  # Validate the new committed original before admitting a writer.
-            with closing(sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True)) as current:
+            with closing(sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True,
+                                         timeout=sqlite_wait(5))) as current:
                 current.execute('PRAGMA schema_version').fetchone()
             return
     raise ValueError(f'{path.name} changed repeatedly during recovery validation')

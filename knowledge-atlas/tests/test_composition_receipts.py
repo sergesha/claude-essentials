@@ -55,40 +55,30 @@ def test_pending_and_historical_receipts_survive_child_gc(service, portable):
 def test_nested_receipt_export_without_current_child_ready(service, portable, tmp_path):
     parent, left, right, leaf = [project(service, n) for n in ('parent', 'left', 'right', 'leaf')]
     first = publish(leaf, git(leaf.root, 'rev-parse', 'HEAD'))
-    receipt = Publications(leaf).read(first)
-    content = receipt['content_commit']
-    second = commit_files(leaf.root, content, {'publication.json': {**receipt, 'provider_run': 'alternate'}},
-                          [content], 'Another valid publication of the same content')
     inclusions = []
     copies = []
     from test_decisions import context_for
     from knowledge_atlas.actions.decisions import decide_candidate, decision_inventory
     from knowledge_atlas.core.decision_receipts import DECISIONS
     decisions = [entry['ref'] for entry in decision_inventory(leaf)]
-    for branch, wrapper in [(left, first), (right, second)]:
-        branch_pub = publish(branch, candidate(configure(service, branch, [include(leaf, 'leaf', wrapper)])))
+    for branch in (left, right):
+        branch_pub = publish(branch, candidate(configure(service, branch, [include(leaf, 'leaf', first)])))
         pending = candidate(configure(service, leaf, [], expected=first))
         rejected = decide_candidate(context_for(tmp_path, leaf, pending, 'reject', first))
         decision_ref = DECISIONS + rejected.data['decision']['decision_id']
         decisions.append(decision_ref)
         copy = recovery_copy(branch, leaf)
         git(leaf.root, 'update-ref', '-d', decision_ref)
-        git(copy.root, 'update-ref', 'refs/fixture/selected', wrapper)
-        for ref in git(copy.root, 'for-each-ref', '--format=%(refname)').splitlines():
-            if ref != 'refs/fixture/selected' and git(copy.root, 'rev-parse', ref) in (first, second):
-                git(copy.root, 'update-ref', '-d', ref)
+        git(copy.root, 'update-ref', '-d', Publications.ref, first)
+        assert Publications(copy).ready() is None
+        assert Publications(copy).serving_state(first)['receipt']['ready'] is True
         gc(copy.root)
-        copies.append((copy, wrapper))
+        copies.append(copy)
         inclusions.append(include(branch, branch.base.name, branch_pub))
     ready = publish_parent(service, parent, inclusions, portable)
-    # The wrappers exist only as unreferenced objects in distinct local copies.
-    # Each parent edge must explicitly carry its receipt into the bundle.
-    for copy, wrapper in copies:
-        git(copy.root, 'update-ref', '-d', 'refs/fixture/selected')
-        git(copy.root, 'update-ref', '-d', 'refs/poc9/retained/publications/' + wrapper)
     from knowledge_atlas.core.capture_control import record_disputes, read_control, floors_for
     leaf_id = identity(leaf)
-    for index, (copy, _) in enumerate(copies):
+    for index, copy in enumerate(copies):
         record_disputes(copy.root, leaf_id, {('route', 'docs'): {'a': 2 + index, 'b': 5 - index}})
     leaf.base.rename(tmp_path / 'original-leaf-unavailable')
     store = project_store(service, parent.base)
@@ -97,13 +87,16 @@ def test_nested_receipt_export_without_current_child_ready(service, portable, tm
     restored = restore_atlas(archive, tmp_path / 'recovered')
     assert Publications(restored).ready() == ready
     shared, = [node for node in restored.closure(ready) if 'left/leaf' in node['mounts']]
-    assert {r['mount']: r['publication'] for r in shared['inclusions']} == {'left/leaf': first, 'right/leaf': second}
-    saved_decisions = decision_inventory(restored.at_repository(shared['path']))
+    assert {r['mount']: r['publication'] for r in shared['inclusions']} == {'left/leaf': first, 'right/leaf': first}
+    owner = restored.at_repository(shared['path'])
+    assert Publications(owner).ready() is None
+    assert Publications(owner).serving_state(first)['receipt']['ready'] is True
+    assert Publications(restored).serving_state(ready)['receipt']['ready'] is True
+    saved_decisions = decision_inventory(owner)
     assert floors_for(read_control(shared['path'], leaf_id)[1], 'route', 'docs') == {'a': 3, 'b': 5}
     assert read_control(restored.root, identity(parent))[1]['routes'] == {}
     assert {entry['ref'] for entry in saved_decisions} == set(decisions)
-    for wrapper in (first, second):
-        assert git(shared['path'], 'rev-parse', 'refs/poc9/retained/publications/' + wrapper) == wrapper
+    assert git(shared['path'], 'rev-parse', 'refs/poc9/retained/publications/' + first) == first
 
 
 def test_restore_after_original_paths_disappear(service, portable, tmp_path):

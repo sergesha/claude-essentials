@@ -18,12 +18,13 @@ from knowledge_atlas.client import AtlasClient
 from knowledge_atlas.contracts import ActionRequest, AtlasError
 from knowledge_atlas.core.feedback import revise_compilation
 from knowledge_atlas.core.git_store import GitStore, git
-from knowledge_atlas.core.graph_stage import GraphStage
+from knowledge_atlas.core.graph_stage import GraphStage, records_for
 from knowledge_atlas.core.publication import Publications
 from knowledge_atlas.locks import FileLock
 from knowledge_atlas.providers.config import default_profiles
 
 PACKAGE = Path(__file__).resolve().parents[2]
+SOURCE_TEXT = 'Synthetic calibration observations retained for provenance.\n'
 
 
 @contextmanager
@@ -92,8 +93,13 @@ def completed(client, operation):
 def candidate(path, label, previous=None):
     store = GitStore(path)
     now = datetime.now(timezone.utc).isoformat()
-    wiki = {'sources': [], 'pages': [{'id': 'page', 'path': '', 'filename': 'notes',
-                                     'content': label}], 'references': []}
+    source = {'id': 'provenance', 'source_id': 'provenance', 'filename': 'observations.md',
+              'name': 'Synthetic observations', 'content': SOURCE_TEXT, 'recorded_at': now,
+              'sha256': hashlib.sha256(SOURCE_TEXT.encode()).hexdigest()}
+    wiki = {'sources': [source], 'pages': [{'id': 'page', 'path': '', 'filename': 'notes',
+                                          'content': label}],
+            'references': [{'source_id': 'page', 'target_id': 'provenance',
+                            'reference_type': 'citation', 'page': None}]}
     extraction = {'entities': [], 'statements': []}
     if previous:
         base = Publications(store).read(previous)['content_commit']
@@ -153,11 +159,54 @@ async def mcp_projects(config_path, expected):
                 assert not opened.is_error, opened.structured_content
                 assert opened.structured_content['data']['atlas_id'] == atlas_id
                 assert opened.structured_content['publication'] == publication
+                pages = await session.call_tool('atlas_wiki_pages', {'atlas_id': atlas_id,
+                    'payload': {}})
+                assert not pages.is_error, pages.structured_content
+                assert pages.structured_content['publication'] == publication
+                page_id = pages.structured_content['data']['pages'][0]['id']
+                page = await session.call_tool('atlas_wiki_read', {'atlas_id': atlas_id,
+                    'payload': {'page_id': page_id}})
+                assert not page.is_error, page.structured_content
+                assert page.structured_content['publication'] == publication
+                assert page.structured_content['data']['page']['content']
             rejected = await session.call_tool('atlas_atlas_list', {'payload': {'project': 'obsolete'}})
             assert rejected.is_error and rejected.structured_content['error']['code'] == 'invalid_request'
             listed_again = await session.call_tool('atlas_atlas_list', {'payload': {}})
             assert listed_again.structured_content == listed.structured_content
             return rows
+
+
+async def mcp_cold_wiki(config_path, atlas_id, selected, archive_paths, expected_records):
+    """Make the first ordinary reads on a fresh service and MCP connection."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    assert all(not path.exists() for path in archive_paths)
+    params = StdioServerParameters(command=sys.executable,
+        args=['-m', 'knowledge_atlas.cli', 'mcp', '--config', str(config_path)], env=dict(os.environ))
+    async with stdio_client(params) as (reader, writer):
+        async with ClientSession(reader, writer) as session:
+            await session.initialize()
+            opened = await session.call_tool('atlas_atlas_open', {'atlas_id': atlas_id, 'payload': {}})
+            assert not opened.is_error, opened.structured_content
+            ready = opened.structured_content['publication']
+            expected = selected or ready
+            request = {'atlas_id': atlas_id, 'payload': {}}
+            if selected is not None:
+                request['publication'] = selected
+            pages = await session.call_tool('atlas_wiki_pages', request)
+            assert not pages.is_error and pages.structured_content['publication'] == expected, pages.structured_content
+            page_id, source_id, page_content = expected_records
+            page_metadata, = pages.structured_content['data']['pages']
+            assert page_metadata['id'] == page_id and source_id in page_metadata['links']
+            assert {row['id'] for row in pages.structured_content['data']['sources']} == {source_id}
+            page = await session.call_tool('atlas_wiki_read', {**request, 'payload': {'page_id': page_id}})
+            assert not page.is_error and page.structured_content['publication'] == expected, page.structured_content
+            assert page.structured_content['data']['page']['content'] == page_content
+            return {'ready': ready, 'first_wiki_request': request, 'pages_publication': pages.structured_content['publication'],
+                    'page_publication': page.structured_content['publication'], 'page_id': page_id,
+                    'source_id': source_id, 'page_content': page.structured_content['data']['page']['content'],
+                    'unavailable_archive_roots': len(archive_paths)}
 
 
 def search(client, identity, query, publication=None):
@@ -298,8 +347,32 @@ def test_production_two_projects_independent_and_restart(runtime_configuration, 
                 assert search(client, a, 'willow')['hits']
                 assert search(client, composite, 'juniper')['hits']
                 assert search(client, composite, 'willow')['hits'] == []
+            a_store = GitStore(paths[0])
+            archive_paths = set()
+            expected_records = []
+            for content, expected_text in (
+                    (after[0]['content_commit'], 'Willow replaces the calibration sample.'),
+                    (before_restart[0]['content_commit'], 'Juniper replaces the calibration sample.')):
+                snapshot = a_store.read(content)
+                assert snapshot['sources']['observations.md'].decode() == SOURCE_TEXT
+                rows = records_for(snapshot, content)
+                page, = [row for row in rows if row['kind'] == 'wiki']
+                source, = [row for row in rows if row['kind'] == 'source']
+                assert page['text'] == expected_text and source['@id'] in page['links']
+                expected_records.append((page['@id'], source['@id'], expected_text))
+                module = snapshot['manifest']['modules']['sources']
+                archive_paths.add(a_store.module_path(a_store.root, module))
+            for archive in archive_paths:
+                archive.rename(archive.with_name(archive.name + '-offline'))
+
+            cold_wiki = []
+            for selected, records in zip((None, a1), expected_records):
+                with stack():
+                    cold_wiki.append(asyncio.run(mcp_cold_wiki(config_path, a, selected, archive_paths, records)))
+            assert cold_wiki[0]['pages_publication'] == a2
+            assert cold_wiki[1]['pages_publication'] == a1
             (tmp_path / 'multi-project.json').write_text(json.dumps({
                 'version': __version__, 'packaged_supervisor': packaged, 'projects': listed,
                 'initial': before, 'before_restart': before_restart, 'after_restart': after,
-                'historical_composite': c0, 'stale_operation': stale.operation_id,
+                'cold_wiki': cold_wiki, 'historical_composite': c0, 'stale_operation': stale.operation_id,
                 'queue_observation': seen, 'restart_operation': queued.operation_id}, indent=2))

@@ -307,6 +307,35 @@ def test_resume_verified_target_never_writes_again(builder, tmp_path, point):
         assert events and all(e['maximum'] == 100 for e in events)
 
 
+@pytest.mark.parametrize('scope', [None, 'with_sources'])
+def test_old_checkpoint_is_rejected_without_graph_calls(builder, tmp_path, scope):
+    import json
+    from knowledge_atlas.contracts import AtlasError
+    from knowledge_atlas.core.projection_checkpoint import ProjectionCheckpoint
+
+    builder.operation_root = tmp_path / 'operation'
+    builder.graph.url = 'http://127.0.0.1:8123'
+    builder.resuming = True
+    directory = builder.operation_root / 'projection'
+    directory.mkdir(parents=True)
+    state = {
+        'phase': 'dispatching', 'target': 'B', 'maximum': None,
+        'binding': {'content': 'accepted', 'atlas': None, 'endpoint': builder.graph.url,
+                    'database': builder.graph.database, 'profile': 'test', 'base': None,
+                    'operation': 'operation'},
+    }
+    if scope is not None:
+        state['projection_scope'] = scope
+    checkpoint = directory / 'checkpoint.json'
+    original = json.dumps({'state': state, 'digest': ProjectionCheckpoint.digest(state)})
+    checkpoint.write_text(original)
+    builder.graph.call = lambda *_: pytest.fail('unsupported checkpoint reached the graph')
+    with pytest.raises(AtlasError, match='unsupported_atlas_format'):
+        builder.build('accepted')
+    assert builder.graph.writes == []
+    assert checkpoint.read_text() == original
+
+
 def test_lost_replacement_receipt_cannot_be_replayed(builder, tmp_path):
     builder.operation_root = tmp_path / 'operation'
     builder.operation_root.mkdir()

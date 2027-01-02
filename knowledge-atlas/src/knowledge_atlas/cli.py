@@ -18,6 +18,8 @@ def main() -> int:
     for name in ('serve','mcp','status','stop'):
         command = commands.add_parser(name)
         command.add_argument('--config', type=Path)
+        if name == 'serve':
+            command.add_argument('--startup-deadline', type=float, help=argparse.SUPPRESS)
         if name == 'mcp':
             command.add_argument('--channel', choices=('mcp','viewer'), default='mcp')
             command.add_argument('--attach-existing', action='store_true', help=argparse.SUPPRESS)
@@ -44,7 +46,7 @@ def main() -> int:
                 return 0
             config = load_config(args.config)
             if args.command == 'serve':
-                serve_service(config)
+                serve_service(config, deadline=args.startup_deadline)
             else:
                 client = AtlasClient(service_context(config).service_root)
                 print(json.dumps(client.stop() if args.command == 'stop' else client.request('/v1/status')))

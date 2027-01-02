@@ -5,6 +5,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import multiprocessing
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import shutil
 import sqlite3
 from stat import S_ISDIR
 import tempfile
+import time
 import uuid
 
 from .contracts import ActionRequest, ActionResult, AtlasError, OperationRecord, ServiceContext, require_canonical_uuid
@@ -21,6 +23,7 @@ from .project_registry import graph_endpoint, project_database, project_configur
 
 
 PATH_ACTIONS = frozenset(('atlas.create', 'archive.restore'))
+SERVICE_STARTUP_SECONDS = 20
 
 REGISTRY_SCHEMA = (
     'CREATE TABLE atlases (atlas_id TEXT PRIMARY KEY NOT NULL, path TEXT NOT NULL UNIQUE, '
@@ -33,6 +36,41 @@ REGISTRY_SCHEMA = (
     'result TEXT, error TEXT)',
     'CREATE TABLE resumes (request_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL)',
 )
+
+
+def _sqlite_busy(error):
+    # Extended result codes retain the primary code in the low byte.
+    return isinstance(error, sqlite3.OperationalError) and (
+        getattr(error, 'sqlite_errorcode', 0) & 0xFF) == sqlite3.SQLITE_BUSY
+
+
+def require_startup_time(deadline, busy=None):
+    remaining = deadline - time.monotonic()
+    if not math.isfinite(remaining) or remaining <= 0:
+        if busy is not None:
+            raise AtlasError('busy', 'service startup timed out waiting for the SQLite registry lock', 409) from busy
+        raise AtlasError('service_unavailable', 'service startup deadline expired', 503)
+    return remaining
+
+
+def retry_startup_registry(deadline, operation, *args):
+    from .storage import bound_sqlite_wait
+
+    busy = None
+    with bound_sqlite_wait(deadline):
+        while True:
+            require_startup_time(deadline, busy)
+            try:
+                result = operation(*args)
+            except (AtlasError, sqlite3.OperationalError) as error:
+                cause = error.__cause__ if isinstance(error, AtlasError) and error.code == 'busy' else error
+                if not _sqlite_busy(cause):
+                    raise
+                busy = cause
+                time.sleep(min(.05, require_startup_time(deadline, busy)))
+            else:
+                require_startup_time(deadline)
+                return result
 
 
 def _verify_registry(db):
@@ -77,6 +115,8 @@ def _check_registry(context, *, locked=False, recover=False):
             return
         validate_database(path, _verify_registry, recover=recover)
     except (ValueError, TypeError, AttributeError, sqlite3.Error) as error:
+        if _sqlite_busy(error):
+            raise AtlasError('busy', 'another connection holds the service registry lock', 409) from error
         raise AtlasError('unsupported_storage', f'unsupported service registry: {error}', 422) from error
 
 
@@ -120,8 +160,9 @@ def initialize_service_storage(context):
 
 @contextmanager
 def database(context):
+    from .storage import sqlite_wait
     path = _current_registry(context)
-    connection = sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True, timeout=10)
+    connection = sqlite3.connect(path.absolute().as_uri() + '?mode=rw', uri=True, timeout=sqlite_wait())
     connection.row_factory = sqlite3.Row
     try:
         with connection:
@@ -333,11 +374,22 @@ _STAGED_ARCHIVE = 'restore-input.zip'
 
 
 @contextmanager
-def _archive_staging_lock(context):
+def _archive_staging_lock(context, deadline=None):
     # Keep file copies outside SQLite transactions while serializing admission
     # and orphan cleanup across all service processes.
     with (context.service_root / 'archive-staging.lock').open('a+b') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if deadline is None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            while True:
+                require_startup_time(deadline)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    time.sleep(min(.05, require_startup_time(deadline)))
+                else:
+                    require_startup_time(deadline)
+                    break
         yield
 
 
@@ -532,28 +584,45 @@ class Dispatcher:
         self.wakeup = threading.Event()
         self.thread = None
 
-    def start(self):
+    def prepare_start(self, deadline=None):
+        if (self.context.service_root / 'attempts').exists():
+            with _archive_staging_lock(self.context, deadline):
+                _retained_archive_bytes(self.context)
+
+    def start(self, *, prepared=False, ready=None):
         import threading
         if self.thread is not None and self.thread.is_alive(): return
-        if (self.context.service_root / 'attempts').exists():
-            with _archive_staging_lock(self.context):
-                _retained_archive_bytes(self.context)
+        if not prepared:
+            self.prepare_start()
         self.stopping.clear()
-        self.thread = threading.Thread(target=self._loop, name='atlas-dispatcher', daemon=True)
+
+        def run():
+            if ready is not None:
+                ready.wait()
+            self._loop()
+
+        self.thread = threading.Thread(target=run, name='atlas-dispatcher', daemon=True)
         self.thread.start()
 
     def _loop(self):
         while not self.stopping.is_set():
             self.wakeup.clear()
-            with database(self.context) as db:
-                running = [row[0] for row in db.execute("SELECT operation_id FROM operations WHERE state='running'")]
-                queued = db.execute("SELECT 1 FROM operations WHERE state='queued' LIMIT 1").fetchone()
-            for identifier in running:
-                inspect_operation(self.context, identifier)
-            if queued and not is_locked(self.context.service_root/'writer.lock'):
-                process = dispatch(self.context)
-                process.join()
-                continue
+            try:
+                with database(self.context) as db:
+                    running = [row[0] for row in db.execute("SELECT operation_id FROM operations WHERE state='running'")]
+                    queued = db.execute("SELECT 1 FROM operations WHERE state='queued' LIMIT 1").fetchone()
+                for identifier in running:
+                    inspect_operation(self.context, identifier)
+                if queued and not is_locked(self.context.service_root/'writer.lock'):
+                    process = dispatch(self.context)
+                    process.join()
+                    continue
+            except AtlasError as error:
+                if error.code != 'busy':
+                    raise
+            except sqlite3.OperationalError as error:
+                if not _sqlite_busy(error):
+                    raise
             # Independent submitters and workers surviving a service restart
             # cannot signal this dispatcher. Reconcile those on a slower timer.
             if not self.stopping.is_set():

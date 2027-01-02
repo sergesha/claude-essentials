@@ -57,6 +57,7 @@ def test_typed_only_search_intersects_policy_and_native_result_before_returning(
     reader=AtlasReader.__new__(AtlasReader)
     reader.publication='p';reader.receipt={'graph_commit':'c','acceptance_kind':'synthetic'}
     reader.records={r['@id']:r for r in [record('a'),record('b'),record('c',normalized_unit='EUR')]}
+    reader.serving={'grounds': [], 'chunks': []}
     reader.policy=lambda:{'Record/a','Record/c'}
     class Native:
         def normalized_keys(self,commit,spec):

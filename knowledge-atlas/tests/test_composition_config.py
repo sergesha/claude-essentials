@@ -5,6 +5,8 @@ import uuid
 
 import pytest
 
+from acceptance_fixture import replace_publication_receipt
+
 from knowledge_atlas.actions.decisions import inspect_candidate
 from knowledge_atlas.api_models import parse_request
 from knowledge_atlas.contracts import ActionContext, ActionRequest, AtlasError, ServiceContext
@@ -199,13 +201,14 @@ def test_configure_retains_transitive_receipts_before_exposure(service):
     wrapper = publish(shared, git(shared.root, 'rev-parse', 'HEAD'))
     receipt = Publications(shared).read(wrapper)
     content = receipt['content_commit']
-    alternate = commit_files(shared.root, content, {'publication.json': {**receipt, 'provider_run': 'second'}},
-                             [content], 'Alternate projection receipt for the same reviewed content')
+    alternate = replace_publication_receipt(Publications(shared), wrapper, {**receipt, 'provider_run': 'second'},
+                                           'Alternate projection receipt for the same reviewed content')
+    git(shared.root, 'update-ref', Publications.published_refs + alternate, alternate)
     left = candidate(configure(service, branch, [include(shared, 'nested', wrapper)]))
     branch_pub = publish(branch, left)
     # Force the parent request to establish transitive retention itself.
     for ref in git(shared.root, 'for-each-ref', '--format=%(refname)').splitlines():
-        if ref != Publications.ref and git(shared.root, 'rev-parse', ref) == wrapper:
+        if ref.startswith('refs/poc9/retained/') and git(shared.root, 'rev-parse', ref) == wrapper:
             git(shared.root, 'update-ref', '-d', ref)
     oid = candidate(configure(service, parent, [include(branch, 'field', branch_pub),
                                              include(shared, 'second', alternate)]))
@@ -410,8 +413,9 @@ def test_distinct_recovery_stores_retain_each_exact_diamond_receipt(service):
     first = publish(leaf, git(leaf.root, 'rev-parse', 'HEAD'))
     receipt = Publications(leaf).read(first)
     content = receipt['content_commit']
-    second = commit_files(leaf.root, content, {'publication.json': {**receipt, 'provider_run': 'alternate'}},
-                          [content], 'Another receipt for the same content')
+    second = replace_publication_receipt(Publications(leaf), first, {**receipt, 'provider_run': 'alternate'},
+                                        'Another receipt for the same content')
+    git(leaf.root, 'update-ref', Publications.published_refs + second, second)
     branches = []
     copies = []
     for branch, selected in ((left, first), (right, second)):
@@ -419,7 +423,7 @@ def test_distinct_recovery_stores_retain_each_exact_diamond_receipt(service):
         branches.append(include(branch, branch.base.name, branch_pub))
         copy = recovery_copy(branch, leaf)
         for ref in git(copy.root, 'for-each-ref', '--format=%(refname)').splitlines():
-            if git(copy.root, 'rev-parse', ref) in (first, second):
+            if ref != Publications.published_refs + selected and git(copy.root, 'rev-parse', ref) in (first, second):
                 git(copy.root, 'update-ref', '-d', ref)
         git(copy.root, 'update-ref', 'refs/fixture/selected', selected)
         gc(copy.root)
@@ -454,8 +458,9 @@ def test_restored_parent_repins_registered_child_and_keeps_older_copy(service):
     # A different receipt may select the same content already present in the copy.
     receipt = Publications(child).read(first)
     content = receipt['content_commit']
-    alternate = commit_files(child.root, content, {'publication.json': {**receipt, 'provider_run': 'alternate'}},
-                             [content], 'Another publication of this content')
+    alternate = replace_publication_receipt(Publications(child), first, {**receipt, 'provider_run': 'alternate'},
+                                           'Another publication of this content')
+    git(child.root, 'update-ref', Publications.published_refs + alternate, alternate)
     same_content = candidate(configure(service, parent, [include(child, 'child', alternate)], expected=ready))
     revised = snapshot(child, 2)
     manifest = child.read(revised)['manifest']

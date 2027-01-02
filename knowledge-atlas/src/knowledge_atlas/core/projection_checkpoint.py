@@ -4,6 +4,7 @@ import json
 import re
 
 from ..atomic import write_private
+from ..contracts import UnsupportedAtlasFormat
 
 
 class ProjectionCheckpoint:
@@ -27,6 +28,8 @@ class ProjectionCheckpoint:
                 raise ValueError()
         except (ValueError, KeyError, TypeError, OSError) as exc:
             raise ValueError('unverified projection checkpoint, inspect original operation') from exc
+        if state.get('projection_scope') != 'knowledge':
+            raise UnsupportedAtlasFormat('checkpoint requires a knowledge-only projection')
         self.phase, self.target, self.maximum = state['phase'], target, maximum
 
     @staticmethod
@@ -38,7 +41,8 @@ class ProjectionCheckpoint:
             # A directory without a valid receipt is deliberately not a fresh attempt.
             self.path.parent.mkdir(mode=0o700)
         self.phase = phase
-        state = dict(phase=phase, binding=self.binding, target=self.target, maximum=self.maximum)
+        state = dict(phase=phase, binding=self.binding, target=self.target, maximum=self.maximum,
+                     projection_scope='knowledge')
         write_private(self.path, json.dumps(dict(state=state, digest=self.digest(state))))
 
     def advance(self, count):

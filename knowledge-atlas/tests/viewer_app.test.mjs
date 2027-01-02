@@ -20,15 +20,17 @@ test('admitted mutation retains reconciliation when operation polling is busy',a
  assert.equal(a.run('queue.get(project.atlasId)?.operation_id'),'admitted');
 });
 test('refresh cannot silently move a historical question to READY',async()=>{
- let historyStarted;const started=new Promise(resolve=>historyStarted=resolve);let asked;
+ const opened=deferred();let asked;
  const a=app(async(url,options)=>{
-  if(url.endsWith('atlas.status'))return response({publication:'new-ready',data:{}});
-  if(url.endsWith('history')){historyStarted();return new Promise(()=>{});}
+  if(url.endsWith('atlas.open'))return opened.promise;
+  if(url.endsWith('wiki.pages'))return response({data:{pages:[],sources:[]}});
   if(url.endsWith('question.ask')){asked=JSON.parse(options.body).publication;return response({});}
  });
- a.run("project={atlasId:'atlas',generation:1};selected='historical';ready='old-ready';refresh();");await started;
+ const refreshing=a.run("project={atlasId:'atlas',generation:1};selected='historical';ready='old-ready';refresh();");
  await a.run("read('question.ask',{question:'What was known?'})");
  assert.equal(asked,'historical');
+ opened.resolve(response({publication:'new-ready',data:{atlas_id:'atlas'}}));await refreshing;
+ assert.equal(a.run('selected'),'historical');
 });
 test('late historical citation cannot change the current clarification target',async()=>{
  let finish;
@@ -173,6 +175,32 @@ function atlasFixture({bPublication=bReady,confirm,onRequest}={}){
  return {...a,get,select,displayed,calls};
 }
 
+test('opening a project loads its Wiki before requesting history or review inventory',async()=>{
+ const link={getAttribute:()=>'/wiki/linked.md'};
+ const linked='Record/linked';
+ const a=atlasFixture({onRequest:(action,body)=>{
+  if(action==='wiki.pages')return response({publication:aReady,data:{pages:[
+   {id:aPage,title:'First page',path:'/wiki/page.md'},{id:linked,title:'Linked',path:'/wiki/linked.md'},
+  ],sources:[]}});
+  if(action==='wiki.read'&&body.payload.page_id===linked)
+   return response({publication:aReady,data:{page:{id:linked,title:'Linked',html:'<p>Linked page</p>'}}});
+ }});
+ a.run("$('page');");
+ a.get('page').querySelectorAll=()=>[link];
+ await turn();
+ a.displayed(atlasA,aReady,aPage);
+ assert.deepEqual(a.calls.map(call=>call.action),['atlas.list','atlas.open','wiki.pages','wiki.read']);
+ await link.onclick();
+ a.displayed(atlasA,aReady,linked);
+ assert.deepEqual(a.calls.map(call=>call.action),['atlas.list','atlas.open','wiki.pages','wiki.read','wiki.read']);
+ await a.get('nav-history').onclick();
+ assert.equal(a.calls.at(-1).action,'history');
+ assert.equal(a.get('timeline').children.length,2);
+ await a.get('nav-review').onclick();
+ assert.equal(a.calls.at(-1).action,'atlas.status');
+ assert.equal(a.get('candidate').value,'proposal-a');
+});
+
 test('same-name projects show their UUIDs and switch from historical A to B READY',async()=>{
  const a=atlasFixture();
  await turn();
@@ -180,6 +208,7 @@ test('same-name projects show their UUIDs and switch from historical A to B READ
  assert.deepEqual(a.get('atlas-project').children.map(option=>option.textContent),[
   'Choose a project…','Notes · '+atlasA,'Notes · '+atlasB,
  ]);
+ await a.get('publication').onfocus();
  a.get('publication').value=aOld;await a.get('publication').onchange();
  a.displayed(atlasA,aOld,oldPage);
  a.get('page-filter').value='old filter';a.get('page-filter').oninput();
@@ -189,13 +218,44 @@ test('same-name projects show their UUIDs and switch from historical A to B READ
  assert.equal(a.get('page-filter').value,'');
  assert.equal(a.get('graph-query').value,'');
  assert.equal(a.get('return-current').hidden,true);
- assert.equal(a.get('candidate').value,'proposal-b');
- assert.equal(a.get('timeline').children.length,1);
+ assert.equal(a.get('candidate').value,'');
+ assert.equal(a.get('timeline').children.length,0);
  assert.equal(a.get('sources').children[0].textContent.startsWith('Source '+atlasB),true);
  assert.equal(a.get('panel-read').hidden,false);
  assert.deepEqual(a.calls.filter(call=>call.body.atlas_id===atlasB).map(call=>call.action),[
-  'atlas.open','atlas.status','history','wiki.pages','wiki.read',
+  'atlas.open','wiki.pages','wiki.read',
  ]);
+});
+
+for(const decision of ['accept','reject'])test('open Review refreshes the proposal list after '+decision,async()=>{
+ let completed=false;
+ const a=atlasFixture({onRequest:(action,body)=>{
+  if(action==='atlas.status')return response({publication:aReady,data:{
+   candidates:completed?['proposal-a','proposal-other']:['proposal-a'],
+   candidate_statuses:{'proposal-a':completed?(decision==='accept'?'accepted':'rejected'):'pending_review'},
+  }});
+  if(action==='candidate.inspect')return response({publication:aReady,data:{
+   before:{},snapshot:{},unresolved:[],type_questions:[],
+  }});
+  if(action==='candidate.decide'){
+   assert.equal(body.payload.action,decision);
+   completed=true;
+   return response({operation_id:'decision',state:'succeeded',result:{
+    publication:aReady,data:{status:decision==='accept'?'published':'rejected'},
+   }});
+  }
+ }});
+ await turn();
+ await a.get('nav-review').onclick();
+ await a.get('inspect').onclick();
+ assert.match(a.get('proposal-list').children[1].textContent,/pending_review/);
+ a.get('actor').value='Fixture';
+ a.get('reason').value='Review the selected proposal';
+ await a.get(decision).onclick();
+ assert.equal(a.get('panel-review').hidden,false);
+ assert.match(a.get('proposal-list').children[1].textContent,decision==='accept'?/accepted/:/rejected/);
+ assert.equal(a.get('proposal-list').children.length,3);
+ assert.equal(a.get(decision).disabled,true);
 });
 
 test('switching to an unpublished project clears previously displayed records and controls',async()=>{
@@ -254,7 +314,7 @@ test('cancel preserves unsent form text, then confirmation clears it during the 
 });
 
 for(const returnToA of [false,true])test('late work from A cannot affect '+(returnToA?'a new A generation':'B'),async()=>{
- const delayed=Object.fromEntries(['atlas.status','wiki.read','question.ask','search'].map(action=>[action,deferred()]));
+ const delayed=Object.fromEntries(['atlas.open','wiki.read','question.ask','search'].map(action=>[action,deferred()]));
  let delaying=false;
  const a=atlasFixture({onRequest:(action,body)=>delaying&&body.atlas_id===atlasA?delayed[action]?.promise:undefined});
  await turn();
@@ -280,7 +340,7 @@ for(const returnToA of [false,true])test('late work from A cannot affect '+(retu
  const notice=a.get('notice').textContent;
  const graphStatus=a.get('graph-status').textContent;
  const answer=a.get('answer').textContent;
- delayed['atlas.status'].resolve(response({publication:'obsolete',data:{candidates:['obsolete proposal']}}));
+ delayed['atlas.open'].resolve(response({publication:'obsolete',data:{atlas_id:atlasA}}));
  delayed['wiki.read'].resolve(response({data:{page:{id:oldPage,title:'Stale page',html:'<p>'+oldPage+'</p>'}}}));
  delayed['question.ask'].resolve(returnToA
   ?response({error:{message:'Stale question failure'}},503)
@@ -361,6 +421,7 @@ test('discard confirmation protects a manually entered proposal identifier',asyn
  const confirmations=[];
  const a=atlasFixture({confirm:message=>{confirmations.push(message);return confirmations.length===2;}});
  await turn();
+ await a.get('nav-review').onclick();
  assert.equal(a.get('candidate').value,'proposal-a');
  await a.select(atlasB);
  a.displayed(atlasB,bReady,bPage);
@@ -374,6 +435,7 @@ test('discard confirmation protects a manually entered proposal identifier',asyn
  assert.equal(confirmations.length,1);
  await a.select(atlasB);
  a.displayed(atlasB,bReady,bPage);
+ await a.get('nav-review').onclick();
  assert.equal(a.get('candidate').value,'proposal-b');
  assert.equal(confirmations.length,2);
 });
@@ -389,7 +451,7 @@ test('a definitive replay rejection after switching projects allows a fresh deci
    return response({operation_id:'new-operation',state:'succeeded',result:{data:{status:'published'}}});
   }
   if(advanced&&body.atlas_id===atlasA){
-   if(action==='atlas.status')return response({publication:newReady,data:{candidates:['proposal-a']}});
+   if(action==='atlas.open')return response({publication:newReady,data:{atlas_id:atlasA}});
    if(action==='history')return response({publication:newReady,data:{history:[{publication_commit:newReady}]}});
   }
  }});

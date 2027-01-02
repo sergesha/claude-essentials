@@ -52,6 +52,13 @@ Each new candidate records its base publication, including an explicit null for 
 History reads and archive restore require the recorded acceptance to follow its
 predecessor and fall within the five-minute allowance at publication.
 
+Start with a new Atlas project and publish its content in the current format.
+A published project from 0.10.1 or an archive in an older format returns
+`unsupported_atlas_format`. Its files stay in place. Restore and native
+projection rebuild accept current-format archives and keep the original
+publication IDs. An indexing checkpoint from an older format is rejected before
+contacting the graph.
+
 `candidate.revise` creates a new candidate with attributed receipt, using either
 `entries` for explicit structured changes, or `sources`, `remove_source_ids` and/or
 `instructions` through the retained native Wiki/Utopia path. It also requires actor,

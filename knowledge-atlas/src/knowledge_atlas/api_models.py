@@ -147,6 +147,7 @@ class Search(Payload):
 class Evidence(Payload):
     record_id: str
     expand: bool = False
+    source_archive: bool = True
     depth: int = 1
     limit: int = 100
 

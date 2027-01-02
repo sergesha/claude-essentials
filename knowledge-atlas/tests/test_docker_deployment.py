@@ -306,6 +306,79 @@ def test_graph_client_uses_deployment_key_only_for_the_local_request(tmp_path, m
     assert len(requests) == 1
 
 
+def test_vectorlink_readiness_waits_for_current_process(tmp_path, monkeypatch):
+    module = deployment()
+    supervisor = module.Supervisor(tmp_path)
+    log = tmp_path / 'graph.log'
+    marker = b'[vectorlink] embedded engine initialized | data_dir=/fixture\n'
+    log.write_bytes(marker)
+    previous_size = log.stat().st_size
+    polls = []
+
+    def initialize_on_next_poll(_):
+        polls.append(True)
+        with log.open('ab') as current:
+            current.write(marker)
+
+    monkeypatch.setattr(module.time, 'sleep', initialize_on_next_poll)
+    supervisor.ready_vectorlink(previous_size, module.time.monotonic() + 2)
+    assert polls == [True]
+
+
+@pytest.mark.parametrize(('exit_code', 'diagnostic'), [
+    (None, 'VectorLink readiness timeout.*graph.log'),
+    (7, 'graph exited 7'),
+])
+def test_vectorlink_readiness_reports_failure_without_accepting_previous_marker(
+        tmp_path, monkeypatch, exit_code, diagnostic):
+    from types import SimpleNamespace
+
+    module = deployment()
+    supervisor = module.Supervisor(tmp_path)
+    log = tmp_path / 'graph.log'
+    log.write_bytes(b'[vectorlink] embedded engine initialized | data_dir=/previous\n')
+    previous_size = log.stat().st_size
+    supervisor.children.append(('graph', SimpleNamespace(poll=lambda: exit_code, returncode=exit_code)))
+    times = iter((0, 1))
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: next(times), sleep=lambda _: None))
+
+    with pytest.raises(RuntimeError, match=diagnostic):
+        supervisor.ready_vectorlink(previous_size, deadline=.5)
+
+
+def test_docker_does_not_announce_status_that_arrives_after_startup_deadline(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from knowledge_atlas import operations
+    from knowledge_atlas.contracts import AtlasError
+
+    module = deployment()
+    data = tmp_path / 'data'
+    data.mkdir()
+    moment = 0
+    clock = SimpleNamespace(monotonic=lambda: moment)
+    monkeypatch.setattr(operations, 'time', clock)
+    monkeypatch.setattr(module, 'time', clock)
+    monkeypatch.setattr(module, 'check_packaged_runtime', lambda *_: None)
+    monkeypatch.setattr(module, 'verify_provider', lambda *_: None)
+    monkeypatch.setattr(module.signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(module.Supervisor, 'ready', lambda *_: None)
+    monkeypatch.setattr(module.Supervisor, 'ready_vectorlink', lambda *_: None)
+
+    def launch(_self, _name, _command, _env):
+        return SimpleNamespace(wait=lambda **_kwargs: 0)
+
+    def request_status(_path, *, timeout):
+        nonlocal moment
+        moment = 31
+        return {'version': 'fixture'}
+
+    monkeypatch.setattr(module.Supervisor, 'launch', launch)
+    monkeypatch.setattr(module, 'AtlasClient', lambda _root: SimpleNamespace(request=request_status))
+    with pytest.raises(AtlasError, match='service startup deadline expired'):
+        module.start_components(tmp_path / 'runtime', data)
+    assert 'Knowledge Atlas ready' not in capsys.readouterr().out
+
+
 def startup_config(tmp_path, monkeypatch, *, runtime_check=None, supply_profiles=True):
     module = deployment()
     data = tmp_path / 'data'

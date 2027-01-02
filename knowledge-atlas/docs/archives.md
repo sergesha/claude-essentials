@@ -6,8 +6,8 @@ and an unused destination `path`. Both are durable worker operations. Submission
 retains a private copy of restore input bytes in attempt evidence. Use a regular
 file with a single hard link outside service and atlas directories, for example `/data/exports/atlas.zip`
 in Docker. Keep the compressed file within 512 MiB. The service checks the ZIP
-directory and requires integer `format: 4` in `archive.json` before queuing a restore.
-The worker repeats this check before creating the destination. Queued,
+directory and requires integer `format: 5` in `archive.json` before queuing a restore.
+Older archive formats return `unsupported_atlas_format`. The worker repeats this check before creating the destination. Queued,
 running and interrupted restores share a 1 GiB staging budget. When the budget
 is full, submission returns HTTP 507 (`archive_staging_full`). A worker deletes
 its private input after success or failure and retains the operation record,
@@ -20,7 +20,7 @@ The restore limits are
 manifest. Each filename must occur once, and the hash inventory must match the
 package bundles and runtime assets. Export checks the same limits before making the destination file visible.
 
-Format 4 includes Git bundles, hashed runtime assets and a versioned decision
+Format 5 includes Git bundles, hashed runtime assets and a versioned decision
 inventory keyed by the UUID of each bundled atlas. A project with no decisions
 has an empty list. Source and knowledge leaves carry their own Git history.
 Every bundled revision requires integer `atlas_format: 3` in `package.json`.
@@ -52,15 +52,19 @@ An export is a full-history backup. It can include additional child history,
 unpublished proposals and records beyond the selected parent publication.
 Every reviewed child inclusion carries its exact publication wrapper and content
 commit, including nested selections and earlier parent layouts. Child READY may
-have moved. Restore resolves these bindings by UUID inside the bundled repositories.
+have moved or be absent. Verified parent publications and their exact transitive
+pins authorize a detached child membership ref. Candidate history is retained
+for review. It grants no additional published memberships. Restore resolves
+these bindings by UUID inside the bundled repositories.
 Original project paths, submodule checkouts and remote access are unnecessary.
 A missing wrapper or a mismatch between its reviewed content, UUID and gitlink
 causes restore to fail before the destination becomes visible.
 
 Restore validates hashes and package/decision closure before exposing canonical
 files. It then reuses PoC9's oldest-to-newest native projection rebuild, verifies
-profile, counts and vector artifacts against each original publication, and
-atomically writes `rebuilt-projections.json`. Canonical publication OIDs and
+profile, counts, chunk membership and vector artifacts against each original
+publication, and atomically activates the new directory of per-publication
+bindings. Canonical publication OIDs and
 READY remain unchanged. The service registers the restored atlas as ready only
 after rebuild succeeds.
 

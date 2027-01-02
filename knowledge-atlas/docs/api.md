@@ -267,6 +267,11 @@ publication-selected reader. Omit the selector for READY, supply a full
 history. `valid_at` evaluates applicability within that selected publication; it
 does not select another publication. Unknown validity remains unknown.
 
+New publications include a prepared knowledge state. Ordinary READY and exact
+publication reads use that state and verify its recorded decisions, including
+composed publication pins. History, comparison and time-based selection can
+read the retained publication history.
+
 Search accepts `query`, `mode` (`vector`, `fts`, `hybrid`), `count` (1–1000), optional
 `eligible` record IDs and `purpose` (`research` or `application`). Eligibility is
 applied before native ranking. An empty array returns `no_eligible_records` without
@@ -274,10 +279,25 @@ a global query. Distances are ranking values, not confidence or truth scores.
 `no_matches` is distinct from `projection_unavailable` (503); unavailable historical
 projections never fall back to current content.
 
+Search ranks published knowledge in FTS, vector and hybrid modes. When
+`eligible` contains both visible knowledge and visible sources, only the
+knowledge records are ranked. A selection containing visible sources and no
+visible knowledge returns `unsupported_operation` (422). A selection containing
+only hidden or unknown IDs returns `no_eligible_records`.
+
+Use `wiki.pages` to find source IDs and `evidence.read` to verify a retained
+original. Source verification reports `source_archive` as `available` or
+`unavailable`. Questions use published Wiki and linked knowledge evidence.
+
 Evidence reads require `record_id`. Optional `expand: true` selects native graph
 expansion with `depth` (0–10, default 1) and `limit` (1–1000, default 100). Results
 carry actual relation roles, paths, selected publication and explicit truncation;
 absence is not proven by a bounded result.
+
+With a source ID, `source_archive: true` requests its retained canonical rendering.
+This is the default for an individual evidence read. Expanded reads default to
+source provenance. When verification is unavailable, the response retains
+provenance and identifies `source_archive: "unavailable"`.
 
 Only structured knowledge entries from reviewed `knowledge.revise` or `feedback.record` proposals, including entries imported through package composition, qualify for deterministic assessment. Source, wiki and extracted statement or relation records remain available as evidence. Applying one returns `retrieval_only`. The `declared_opposition` field reports visible inbound and outbound declarations with their statuses. The `conflicts` field identifies conflicts established in the supplied context.
 
@@ -399,6 +419,9 @@ identify the previous publication and the reviewed content. It also checks that
 the accepted content descends directly from the candidate named in the review
 and that the publication metadata agrees with that review. A publication that points to a
 pending candidate fails this check, including during archive restore.
+Publication, explicit history and comparison, time-based selection and archive
+restore verify chronological acceptance order. Ordinary READY and exact-pin
+reads verify the selected acceptance without opening preceding publications.
 
 `question.ask` returns `coverage` as `answered`, `partial` or `insufficient`. Insufficient
 coverage returns `status: insufficient_evidence` even when retrieval found records.

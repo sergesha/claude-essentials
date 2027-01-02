@@ -24,7 +24,9 @@ from knowledge_atlas.http_api import write_private
 from knowledge_atlas.client import AtlasClient
 from knowledge_atlas.contracts import AtlasError
 from knowledge_atlas.launcher import service_context
-from knowledge_atlas.operations import check_service_storage, initialize_service_storage, read_registry
+from knowledge_atlas.operations import (SERVICE_STARTUP_SECONDS, check_service_storage,
+                                        initialize_service_storage, read_registry, require_startup_time,
+                                        retry_startup_registry)
 from knowledge_atlas.storage import check_graph_state, directory_lock
 from knowledge_atlas.providers.base import ProviderError
 from knowledge_atlas.providers.config import default_profiles, resolve_profiles
@@ -57,11 +59,28 @@ class Supervisor:
         while time.monotonic() < deadline:
             self.check()
             try:
-                with urllib.request.urlopen(endpoint, timeout=1):
-                    return
+                with urllib.request.urlopen(endpoint, timeout=min(1, max(0, deadline - time.monotonic()))):
+                    if time.monotonic() < deadline:
+                        return
+                    break
             except OSError:
                 time.sleep(.2)
         raise RuntimeError(f'readiness timeout: {endpoint}; inspect {self.logs}')
+
+    def ready_vectorlink(self, start, deadline):
+        # TerminusDB's HTTP health excludes the embedded indexer. The pinned
+        # runtime emits this marker after it installs the VectorLink engine.
+        log = self.logs / 'graph.log'
+        with log.open('rb') as current:
+            while time.monotonic() < deadline:
+                self.check()
+                current.seek(start)
+                if b'[vectorlink] embedded engine initialized |' in current.read():
+                    if time.monotonic() < deadline:
+                        return
+                    break
+                time.sleep(.2)
+        raise RuntimeError(f'VectorLink readiness timeout; inspect {log}')
 
     def close(self):
         for _, process in reversed(self.children):
@@ -249,13 +268,17 @@ def start_components(runtime, data):
     config = {'service_root': str(data / 'service'), 'runtime': {'runtime_root': str(runtime)},
               'configuration': {'project_data_root': str(data), 'profiles': profiles, 'graph': {'url': 'http://127.0.0.1:9403'}}}
     service = service_context(config)
-    check_service_storage(service)
-    if needs_graph_init(data / 'graph'):
-        endpoint = config['configuration']['graph']['url']
-        with read_registry(service) as db:
-            if db is not None and db.execute('SELECT 1 FROM projection_owners WHERE endpoint=? LIMIT 1',
-                                             (endpoint,)).fetchone():
-                raise ValueError('managed graph storage is missing or incomplete for a retained projection')
+    def check_deployment_storage():
+        check_service_storage(service)
+        if needs_graph_init(data / 'graph'):
+            endpoint = config['configuration']['graph']['url']
+            with read_registry(service) as db:
+                if db is not None and db.execute('SELECT 1 FROM projection_owners WHERE endpoint=? LIMIT 1',
+                                                 (endpoint,)).fetchone():
+                    raise ValueError('managed graph storage is missing or incomplete for a retained projection')
+
+    preflight_deadline = time.monotonic() + SERVICE_STARTUP_SECONDS
+    retry_startup_registry(preflight_deadline, check_deployment_storage)
     retained_config = data / 'service-config.json'
     if retained_config.is_symlink():
         raise ValueError('unsupported retained service configuration')
@@ -275,7 +298,7 @@ def start_components(runtime, data):
     check_packaged_runtime(SEED, runtime)
     for name in sorted({profile['provider'] for profile in profiles.values()}):
         verify_provider(runtime / 'providers' / name / 'node_modules/.bin' / name, name, provider_version(name))
-    initialize_service_storage(service)
+    retry_startup_registry(preflight_deadline, initialize_service_storage, service)
     write_private(data / 'service-config.json', json.dumps(config))
     python = runtime / 'python/bin/python'
     profile = PACKAGE / 'runtime/embedding-profile.json'
@@ -301,20 +324,27 @@ def start_components(runtime, data):
             if init.wait(timeout=90):
                 raise RuntimeError('graph-init failed; inspect logs')
             supervisor.children = [(n, p) for n, p in supervisor.children if p is not init]
+        graph_log = supervisor.logs / 'graph.log'
+        graph_log_start = graph_log.stat().st_size if graph_log.exists() else 0
+        graph_deadline = time.monotonic() + 90
         graph_process = supervisor.launch('graph', graph + ['serve'], env)
-        supervisor.ready(graph_process, 'http://127.0.0.1:9403/api/v1/health')
-        supervisor.launch('service', [sys.executable, '-m', 'knowledge_atlas.cli', 'serve',
-                                    '--config', data / 'service-config.json'], env)
+        supervisor.ready(graph_process, 'http://127.0.0.1:9403/api/v1/health', require_startup_time(graph_deadline))
+        supervisor.ready_vectorlink(graph_log_start, graph_deadline)
         deadline = time.monotonic() + 30
+        supervisor.launch('service', [sys.executable, '-m', 'knowledge_atlas.cli', 'serve',
+                                    '--config', data / 'service-config.json', '--startup-deadline', str(deadline)], env)
         while True:
             supervisor.check()
+            require_startup_time(deadline)
             try:
-                AtlasClient(data / 'service').request('/v1/status')
-                break
+                client = AtlasClient(data / 'service')
+                client.request('/v1/status', timeout=min(1, require_startup_time(deadline)))
             except Exception:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError('Atlas service readiness timeout; inspect logs')
-                time.sleep(.2)
+                time.sleep(min(.2, require_startup_time(deadline)))
+            else:
+                supervisor.check()
+                require_startup_time(deadline)
+                break
         print('Knowledge Atlas ready', flush=True)
         while True:
             supervisor.check()

@@ -24,9 +24,8 @@ def explore(context, reader):
                 sources.append({'id':rid,'name':p.get('name',p.get('filename',rid)),
                     'source_time':r.get('source_time'),'recorded_at':r.get('recorded_at'),
                     'valid_from':r.get('valid_from'),'valid_to':r.get('valid_to')})
-        snapshot=reader.store.read(reader.receipt['content_commit'])
         data = {'pages':[{k:v for k,v in p.items() if k!='content'} for p in pages],
-            'sources':sources,'recorded_at':snapshot['manifest']['recorded_at'],
+            'sources':sources,'recorded_at':reader.recorded_at,
             'accepted_at':reader.receipt['accepted_at'],'acceptance_kind':reader.receipt['acceptance_kind'],
             'acceptance_channel':reader.receipt['acceptance_channel'],
             'matching_decision_receipt':reader.matching_decision_receipt()}
@@ -58,12 +57,15 @@ def ask(context,reader):
         raise AtlasError('invalid_request','question must contain 1 to 4096 characters')
     if type(count) is not int or not 1<=count<=10:
         raise AtlasError('invalid_request','count must be between 1 and 10')
-    eligible = {rid for rid, record in reader.records.items() if record['kind'] != 'entity'}
+    eligible = {rid for rid, record in reader.records.items() if record['kind'] not in ('entity', 'source')}
     result = reader.search(question, mode='hybrid', count=count, eligible=eligible, distinct_passages=True)
     _projection_result(result)
     supplied=[]
     for hit in result.get('hits',[])[:count]:
-        item=reader.retrieve_evidence(hit['record']['@id'])
+        rid = hit['record']['@id']
+        if rid not in eligible:
+            continue
+        item=reader.retrieve_evidence(rid)
         if item:
             record = item['record']
             same_text = record['@id'] == hit['record']['@id'] and record['text'] == hit['record']['text']

@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 from ..contracts import ATTRIBUTION_CHANNELS, require_canonical_uuid
-from .git_store import git
+from .git_store import commit_parents, git
 
 DECISIONS = 'refs/knowledge-atlas/decisions/'
 
@@ -66,7 +66,7 @@ def _decision_entries(store, decision_id, *, verify_closure):
                             raise ValueError('decision disagrees with its accepted review')
                 if referenced not in parents:
                     parents.append(referenced)
-            if git(store.root, 'show', '-s', '--format=%P', oid).split() != parents:
+            if commit_parents(store.root, oid) != parents:
                 raise ValueError('decision parents disagree with its referenced effects')
             changed = git(store.root, 'diff-tree', '-r', '--no-renames', '--ignore-submodules=none',
                           '--name-only', receipt['candidate'], oid)
@@ -88,6 +88,7 @@ def _matches_review(receipt, review):
 
 
 def matching_decision_receipt(store, publication):
+    """Check acceptance evidence and the reviewed candidate's direct parent link."""
     if publication is None:
         return False
     content = publication['content_commit']
@@ -100,13 +101,16 @@ def matching_decision_receipt(store, publication):
         if len(entries) != 1:
             return False
         receipt = entries[0]['receipt']
-        return (_matches_review(receipt, review) and receipt['accepted_content'] == content
-                and receipt['base_publication'] == publication['previous_publication']
-                and receipt['decided_at'] == publication['accepted_at']
-                and receipt['kind'] == publication['acceptance_kind']
-                and receipt['attribution_channel'] == publication['acceptance_channel'])
+        matches = (_matches_review(receipt, review) and receipt['accepted_content'] == content
+                   and receipt['base_publication'] == publication['previous_publication']
+                   and receipt['decided_at'] == publication['accepted_at']
+                   and receipt['kind'] == publication['acceptance_kind']
+                   and receipt['attribution_channel'] == publication['acceptance_channel'])
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
+    if matches and commit_parents(store.root, content) != [review['candidate_commit']]:
+        raise ValueError('accepted content does not descend directly from the reviewed candidate')
+    return matches
 
 
 def review_inventory(store):

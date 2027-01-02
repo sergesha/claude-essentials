@@ -236,7 +236,7 @@ async def _cycle(package, config_path, native, root, host, profiles):
         atlas_id = ready = None
         before_list = await call('atlas.list', {})
         await call('archive.restore', {'archive': str(obsolete_path), 'path': str(rejected_path)},
-                   mutation=True, failure='invalid_archive')
+                   mutation=True, failure='unsupported_atlas_format')
         assert await call('atlas.list', {}) == before_list
         assert not rejected_path.exists()
         assert hashlib.sha256(obsolete_path.read_bytes()).hexdigest() == obsolete_digest

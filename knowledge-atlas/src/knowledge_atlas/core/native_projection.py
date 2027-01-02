@@ -15,6 +15,7 @@ from .graph_stage import records_for, record_schema
 from .vector_projection import chunk_schema
 from .vector_chunks import chunks_for
 from .embedding_provider import initialize_cache, verified_vectors, raw_vectors
+from .serving import chunk_manifest, source_metadata
 
 
 def canonical_record(record):
@@ -60,12 +61,6 @@ class NativeProjection:
         if snapshot['manifest']['status'] != 'accepted':
             raise ValueError('accepted Git content required')
         profile = json.loads(git(self.store.root, 'show', content + ':embedding-profile.json'))
-        records = records_for(snapshot, content)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'profile.json'
-            path.write_text(json.dumps(profile))
-            chunks = chunks_for(records, path, self.tokenizer, self.formatter)
-        initialize_cache(self.cache)
         g = self.graph
         checkpoint = None
         if self.operation_root is not None:
@@ -74,6 +69,14 @@ class NativeProjection:
                 content=content, atlas=manifest.get('package_id'), endpoint=g.url,
                 database=g.database, profile=profile['profile_id'],
                 base=manifest.get('acceptance', {}).get('base_publication')), resuming=self.resuming)
+        records = [source_metadata(record) if record['kind'] == 'source' else record
+                   for record in records_for(snapshot, content)]
+        searchable = [record for record in records if record['kind'] != 'source']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'profile.json'
+            path.write_text(json.dumps(profile))
+            chunks = chunks_for(searchable, path, self.tokenizer, self.formatter)
+        initialize_cache(self.cache)
         resume = checkpoint is not None and checkpoint.target is not None
         index_path = '/api/index/' + g.database
         if resume:
@@ -147,6 +150,7 @@ class NativeProjection:
                 'record_count': len(records), 'chunk_count': len(chunks),
                 'vector_artifacts': artifacts, 'vector_max_error': max_error,
                 'native_export_excluded_ids': excluded_ids,
+                'projection_scope': 'knowledge', 'serving_chunks': chunk_manifest(chunks),
                 'vector_export_scope': 'exact graph chunk membership',
                 'timing': {'materialize_seconds': materialized-started, 'index_seconds': indexed-materialized,
                            'verify_seconds': time.monotonic()-indexed}, 'update_mode': 'same-database-full-document-replacement'}

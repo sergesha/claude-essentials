@@ -16,16 +16,17 @@ import zipfile
 import zlib
 from .git_store import GitStore, git, _json, package_identity
 from ..locks import AtlasLock
-from . import capture_control
+from . import capture_control, serving
 from .publication import Publications
 from .graph_stage import records_for
 from .vector_chunks import chunks_for
 from .decision_receipts import DECISIONS, decision_inventory
 from .composition import retain_child_publication
 from .embedding_provider import EmbeddingProvider, canonical, artifact_key, cache_artifact
+from ..contracts import UnsupportedAtlasFormat
 
 
-ARCHIVE_FORMAT = 4
+ARCHIVE_FORMAT = 5
 
 # Limits include archive.json.
 MAX_ARCHIVE_BYTES = 512 * 1024**2
@@ -139,9 +140,10 @@ def _open_archive(stream):
             if copied != entry.file_size:
                 raise ValueError('archive manifest size mismatch')
             manifest = json.loads(buffer.getvalue(), object_pairs_hook=capture_control._unique)
-            if (not isinstance(manifest, dict) or type(manifest.get('format')) is not int
-                    or manifest['format'] != ARCHIVE_FORMAT):
-                raise ValueError('unsupported archive format')
+            if not isinstance(manifest, dict) or type(manifest.get('format')) is not int:
+                raise ValueError('invalid archive format')
+            if manifest['format'] != ARCHIVE_FORMAT:
+                raise UnsupportedAtlasFormat('unsupported archive format')
             yield source, manifest, inventory
     except (zipfile.BadZipFile, NotImplementedError, UnicodeError, RecursionError, EOFError, zlib.error) as error:
         raise ValueError('invalid archive contents') from error
@@ -212,7 +214,8 @@ def _history_packages(store, ready, *, verify_publication=None, lock_atlas=None)
 
 def _verify_archived_publication(store, publication, identity, profile, assets, db):
     snapshot = store.read(publication)
-    receipt = Publications(store)._read_receipt(publication, snapshot['manifest'])
+    publications = Publications(store)
+    receipt = publications._read_receipt(publication, snapshot['manifest'])
     if snapshot['manifest']['package_id'] != identity:
         raise ValueError('publication package identity mismatch')
     previous = receipt['previous_publication']
@@ -222,7 +225,8 @@ def _verify_archived_publication(store, publication, identity, profile, assets, 
     if committed_profile != profile or receipt['profile_id'] != profile['profile_id']:
         raise ValueError('archived publication profile mismatch')
     records = records_for(snapshot, receipt['content_commit'])
-    chunks = chunks_for(records, *assets)
+    searchable = [row for row in records if row['kind'] != 'source']
+    chunks = chunks_for(searchable, *assets)
     expected = {hashlib.sha256(('title: none | text: ' + chunk['text']).encode()).hexdigest()
                 for chunk in chunks}
     artifacts = receipt.get('vector_artifacts')
@@ -239,27 +243,56 @@ def _verify_archived_publication(store, publication, identity, profile, assets, 
                 or artifact['profile'] != profile['profile']):
             raise ValueError('archived document vector mismatch')
         cache_artifact(db, key, artifact)
+    prepared = serving.prepare(publications, snapshot, receipt, serving.receipt_blob(store, publication),
+                               serving.chunk_manifest(chunks))
+    if serving.read(store, publication) != prepared:
+        raise ValueError('archived published knowledge differs from reviewed content')
+    return receipt
 
 
 def _staged_inventory(store, ready, paths, assets, cache):
     if Publications(store).ready() != ready:
         raise ValueError('archive READY mismatch')
     provider = EmbeddingProvider(assets[0], cache, 'http://127.0.0.1:1')
+    receipts = {}
+    edges = {}
     with closing(provider.connect()) as db, db:
         def verify(owner, revision, identity):
-            _verify_archived_publication(owner, revision, identity, provider.profile, assets, db)
+            receipt = _verify_archived_publication(
+                owner, revision, identity, provider.profile, assets, db)
+            receipts.setdefault(identity, {})[revision] = receipt
+            children = serving.read(owner, revision)['children']
+            edges[identity, revision] = [(pin['module']['package_id'], pin['module']['publication'])
+                                         for pin in children]
+            if receipt['previous_publication']:
+                edges[identity, revision].append((identity, receipt['previous_publication']))
         packages = _history_packages(store, ready, verify_publication=verify)
     if packages.keys() != paths.keys():
         raise ValueError('archive repository inventory mismatch')
+    atlas_owners = {identity: Publications(store.at_repository(paths[identity]))
+                    for identity, package in packages.items() if package['kind'] == 'atlas'}
+    # A verified parent publication can retain a detached child pin. Only
+    # READY history and edges from verified reachable publications grant this
+    # authority. Candidate or arbitrary archived refs never grant it.
+    pending = [(identity, head) for identity, owner in atlas_owners.items() if (head := owner.ready())]
+    admitted = {identity: set() for identity in atlas_owners}
+    while pending:
+        identity, publication = pending.pop()
+        if (identity, publication) not in edges:
+            raise ValueError('archived publication pin lacks verified evidence')
+        if publication not in admitted[identity]:
+            admitted[identity].add(publication)
+            pending.extend(edges[identity, publication])
+    root_id = package_identity(store.root, 'HEAD')
+    for identity, owner in atlas_owners.items():
+        owner.verify_archived_membership(receipts.get(identity, {}),
+                                         admitted[identity] if identity != root_id else ())
     decisions = {}
     for identity, package in packages.items():
         owner = store.at_repository(paths[identity])
         for wrapper, content in sorted(package['receipts']):
             retain_child_publication(owner, wrapper, content)
         if package['kind'] == 'atlas':
-            current = Publications(owner).ready()
-            if current:
-                Publications(owner).read(current, expected_package_id=identity)
             decisions[identity] = decision_inventory(owner)
     return decisions
 
@@ -286,6 +319,22 @@ def _merge_copy_decisions(repo, sources):
                 git(repo, 'fetch', str(source), oid)
             git(repo, 'update-ref', ref, oid)
             retained[ref] = oid
+
+
+def _stage_child_membership(owner, package):
+    """Copy only the advertised membership of exact included publications."""
+    publications = Publications(owner)
+    for wrapper, _ in sorted(package['receipts']):
+        ref = publications.published_refs + wrapper
+        if publications._ref_commit(ref) is not None:
+            publications.require_membership(wrapper)
+            continue
+        for path, oid in sorted(package['pins']):
+            if oid == wrapper and Publications(owner.at_repository(path))._ref_commit(ref) == wrapper:
+                git(owner.root, 'update-ref', ref, wrapper)
+                break
+        else:
+            raise ValueError('included publication lacks its exact published membership')
 
 
 def export_atlas(store, destination, *, tokenizer, formatter, root_locked=False):
@@ -340,6 +389,7 @@ def _export(store, destination, tokenizer, formatter, lock_atlas):
                 _merge_copy_decisions(repo, sorted(copies))
                 capture_control.merge_copies(repo, identity, sorted(copies))
             if package['kind'] == 'atlas':
+                _stage_child_membership(GitStore(work).at_repository(repo), package)
                 controls[identity] = capture_control.inventory(repo, identity)
             paths[identity] = repo
             name='root.bundle' if identity==root_id else str(index)+'.bundle'
@@ -472,7 +522,7 @@ def restore_atlas(archive, destination, *, continuing_ids=()):
                 or manifest['sha256']['chunking.py'] != profile['profile']['formatter_sha256']):
             raise ValueError('archive profile asset mismatch')
         decisions = _staged_inventory(store, manifest['ready'], paths,
-                                      (assets/'embedding-profile.json', assets/'tokenizer.json', assets/'chunking.py'), base/'vectors')
+            (assets/'embedding-profile.json', assets/'tokenizer.json', assets/'chunking.py'), base/'vectors')
         if canonical(manifest['decisions']['entries']) != canonical(decisions):
             raise ValueError('archive decision inventory does not match retained objects and refs')
         expected = {identity: capture_control.inventory(paths[identity], identity) for identity in decisions}
@@ -497,12 +547,13 @@ def rebuild_projections(store, builder):
     if not chain:raise ValueError('no published history to rebuild')
     projections={}
     for publication,original in reversed(chain):
-        projected=builder.build(original['content_commit'])
+        projected = builder.build(original['content_commit'])
+        pubs._require_ready_projection(projected, original['content_commit'])
+        if projected.get('serving_chunks') != serving.read(store, publication)['chunks']:
+            raise ValueError('rebuilt chunk membership differs from publication')
         for field in ('profile_id','record_count','chunk_count','vector_artifacts'):
             if projected[field]!=original[field]:raise ValueError('rebuilt '+field+' differs from publication')
         projections[publication]=projected
     if pubs.ready()!=ready:raise ValueError('READY changed during recovery; retry with current history')
-    path=store.base/'rebuilt-projections.json';pending=path.with_suffix('.pending')
-    pending.write_text(json.dumps(projections,ensure_ascii=False,indent=2)+'\n')
-    pending.replace(path)
-    return {'ready':ready,'publications':len(projections),'mapping':str(path)}
+    generation = serving.install_projection_overrides(store, projections)
+    return {'ready':ready,'publications':len(projections),'binding_directory':str(generation)}

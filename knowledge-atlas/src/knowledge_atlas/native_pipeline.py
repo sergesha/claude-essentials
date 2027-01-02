@@ -132,6 +132,7 @@ def execute_native(payload):
     pubs = Publications(store)
     data = request.payload
     if request.action in ('publication.build', 'publication.rebuild'):
+        pubs.ready()
         return project_native(payload, store)
     revision = request.action == 'candidate.revise'
     recorded_at = data.get('decided_at') if revision else data.get('recorded_at')
@@ -244,6 +245,7 @@ def projection_graph(configuration):
 
 def claim_projection_database(context):
     from .core.git_store import GitStore
+    from .core.publication import Publications
     from .operations import database
     from .project_registry import (graph_endpoint, project_database, project_id, repository_identity,
                                    verify_graph_owner)
@@ -261,6 +263,7 @@ def claim_projection_database(context):
         raise AtlasError('atlas_conflict', 'the projection repository differs from the selected atlas', 409)
     if binding.graph_database != name or name != project_database(uuid.UUID(identity)):
         raise AtlasError('graph_atlas_conflict', 'the projection database differs from the selected atlas binding', 409)
+    Publications(store).ready()
 
     with database(context.service) as db:
         db.execute('BEGIN IMMEDIATE')

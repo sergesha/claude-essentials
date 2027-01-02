@@ -222,6 +222,289 @@ def test_dispatcher_drains_queue_and_shutdown_reports_active_work(tmp_path):
         dispatcher.stop(wait=True)
 
 
+def test_dispatcher_retries_a_busy_registry(tmp_path, monkeypatch):
+    from contextlib import closing
+    import sqlite3
+    import threading
+    from knowledge_atlas import operations
+
+    context = ServiceContext(tmp_path / 'service')
+    queued = submit(context, request(path=str(tmp_path / 'atlas')))
+    connect = sqlite3.connect
+    check_registry = operations._check_registry
+    contention = []
+    allow_scan = threading.Event()
+    observed = threading.Event()
+
+    def connect_without_dispatcher_wait(*args, **kwargs):
+        if threading.current_thread().name == 'atlas-dispatcher':
+            kwargs['timeout'] = 0
+        return connect(*args, **kwargs)
+
+    def record_contention(*args, **kwargs):
+        if threading.current_thread().name == 'atlas-dispatcher':
+            assert allow_scan.wait(timeout=10)
+        try:
+            return check_registry(*args, **kwargs)
+        except AtlasError as error:
+            contention.append((error.code, getattr(error.__cause__, 'sqlite_errorcode', None)))
+            observed.set()
+            raise
+
+    monkeypatch.setattr(sqlite3, 'connect', connect_without_dispatcher_wait)
+    monkeypatch.setattr(operations, '_check_registry', record_contention)
+    dispatcher = operations.Dispatcher(context)
+    dispatcher.start()
+    try:
+        registry = context.service_root / 'operations.sqlite3'
+        original = registry.read_bytes()
+        with closing(connect(registry)) as writer:
+            writer.execute('BEGIN EXCLUSIVE')
+            allow_scan.set()
+            assert observed.wait(timeout=10)
+            row = writer.execute('SELECT state, attempt FROM operations WHERE operation_id=?',
+                                 (queued.operation_id,)).fetchone()
+            assert row == ('queued', queued.attempt)
+            # Only the locking connection may inspect the inode in this process.
+            assert writer.serialize() == original
+            assert not (tmp_path / 'atlas').exists()
+        assert contention[0] == ('busy', sqlite3.SQLITE_BUSY)
+        dispatcher.wakeup.set()
+        result = wait_for(context, queued.operation_id, 'succeeded')
+        assert result.attempt == queued.attempt
+    finally:
+        dispatcher.stopping.set()
+        allow_scan.set()
+        dispatcher.wakeup.set()
+        dispatcher.thread.join(timeout=10)
+
+
+@pytest.mark.parametrize('expires', [False, True])
+def test_service_startup_handles_sqlite_lock_during_archive_reconciliation(tmp_path, monkeypatch, expires):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    import sqlite3
+    import threading
+
+    from knowledge_atlas import http_api, operations
+    from knowledge_atlas.client import AtlasClient
+    from knowledge_atlas.locks import FileLock
+
+    context = ServiceContext(tmp_path / 'service')
+    queued = submit(context, request(path=str(tmp_path / 'atlas')))
+    assert (context.service_root / 'attempts').is_dir()
+    registry = context.service_root / 'operations.sqlite3'
+    original = registry.read_bytes()
+    check = operations._retained_archive_bytes
+    connect = sqlite3.connect
+    at_reconciliation = threading.Event()
+    locked = threading.Event()
+    saw_busy = threading.Event()
+
+    def observe_reconciliation(service):
+        at_reconciliation.set()
+        assert locked.wait(timeout=10)
+        try:
+            return check(service)
+        except AtlasError as error:
+            assert getattr(error.__cause__, 'sqlite_errorcode', None) == sqlite3.SQLITE_BUSY
+            saw_busy.set()
+            raise
+
+    def connect_for_test(*args, **kwargs):
+        if threading.current_thread().name.startswith('atlas-startup-test'):
+            kwargs['timeout'] = 0
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(operations, '_retained_archive_bytes', observe_reconciliation)
+    monkeypatch.setattr(sqlite3, 'connect', connect_for_test)
+    monkeypatch.setattr(http_api, 'SERVICE_STARTUP_SECONDS', 5, raising=False)
+    app = http_api.create_app(context)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='atlas-startup-test') as executor:
+        started = executor.submit(app.start)
+        try:
+            assert at_reconciliation.wait(timeout=10)
+            with closing(connect(registry)) as writer:
+                writer.execute('BEGIN EXCLUSIVE')
+                locked.set()
+                assert saw_busy.wait(timeout=10)
+                assert not (context.service_root / 'discovery.json').exists()
+                assert not (context.service_root / 'token').exists()
+                assert writer.serialize() == original
+                if expires:
+                    with pytest.raises(AtlasError, match='timed out waiting for the SQLite registry lock') as failure:
+                        started.result(timeout=10)
+                    assert failure.value.code == 'busy'
+        finally:
+            locked.set()
+        if expires:
+            assert registry.read_bytes() == original
+            assert inspect_operation(context, queued.operation_id).state == 'queued'
+            with FileLock(context.service_root / 'service.lock'), operations._archive_staging_lock(context):
+                pass
+            app = http_api.create_app(context).start()
+        else:
+            assert started.result(timeout=10) is app
+        try:
+            assert AtlasClient(context.service_root).verify_ready()
+            result = wait_for(context, queued.operation_id, 'succeeded')
+            assert result.attempt == queued.attempt
+        finally:
+            app.stop(wait=True)
+
+
+@pytest.mark.parametrize('phase', ['before', 'initialize', 'reconcile', 'discovery'])
+def test_service_startup_never_announces_ready_after_deadline(tmp_path, monkeypatch, phase):
+    from types import SimpleNamespace
+    from knowledge_atlas import http_api, operations
+    from knowledge_atlas.locks import FileLock
+
+    context = ServiceContext(tmp_path / 'service')
+    queued = submit(context, request(path=str(tmp_path / 'atlas')))
+    registry = context.service_root / 'operations.sqlite3'
+    original = registry.read_bytes()
+    moment = 10 if phase == 'before' else 0
+    phases = []
+
+    def observe(label, function):
+        def call(*args, **kwargs):
+            nonlocal moment
+            result = function(*args, **kwargs)
+            phases.append(label)
+            if phase == label:
+                moment = 10
+            return result
+        return call
+
+    monkeypatch.setattr(operations, 'time', SimpleNamespace(monotonic=lambda: moment))
+    monkeypatch.setattr(http_api, 'initialize_service_storage',
+                        observe('initialize', http_api.initialize_service_storage))
+    app = http_api.create_app(context)
+    monkeypatch.setattr(app.dispatcher, 'prepare_start', observe('reconcile', app.dispatcher.prepare_start))
+    write = http_api.write_private
+
+    def observe_discovery(path, *args):
+        if path.name == 'discovery.json':
+            return observe('discovery', write)(path, *args)
+        return write(path, *args)
+
+    monkeypatch.setattr(http_api, 'write_private', observe_discovery)
+    with pytest.raises(AtlasError, match='service startup deadline expired') as failure:
+        app.start(deadline=5)
+    assert failure.value.code == 'service_unavailable'
+    assert phases == {'before': [], 'initialize': ['initialize'], 'reconcile': ['initialize', 'reconcile'],
+                      'discovery': ['initialize', 'reconcile', 'discovery']}[phase]
+    assert app.server is None and (app.thread is None or not app.thread.is_alive())
+    assert app.dispatcher.thread is None or not app.dispatcher.thread.is_alive()
+    assert not (context.service_root / 'discovery.json').exists()
+    assert not (context.service_root / 'token').exists()
+    assert registry.read_bytes() == original
+    assert inspect_operation(context, queued.operation_id).state == 'queued'
+    assert not (tmp_path / 'atlas').exists()
+    with FileLock(context.service_root / 'service.lock'), operations._archive_staging_lock(context):
+        pass
+
+
+def test_launcher_discards_query_that_succeeds_after_startup_deadline(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from knowledge_atlas import launcher, operations
+    from knowledge_atlas.locks import FileLock
+
+    root = tmp_path / 'service'
+    moment = 0
+    exited = False
+    clock = SimpleNamespace(monotonic=lambda: moment)
+    monkeypatch.setattr(operations, 'time', clock)
+    monkeypatch.setattr(launcher, 'time', clock)
+
+    class Process:
+        def poll(self):
+            return 0 if exited else None
+
+        def terminate(self):
+            nonlocal exited
+            exited = True
+
+        def wait(self, *, timeout):
+            assert exited
+
+    def request_status(_path, *, timeout):
+        nonlocal moment
+        (root / 'discovery.json').write_text('{}')
+        moment = operations.SERVICE_STARTUP_SECONDS + 1
+        return {'version': 'fixture'}
+
+    monkeypatch.setattr(launcher, 'AtlasClient', lambda _root: SimpleNamespace(request=request_status))
+    monkeypatch.setattr(launcher, 'subprocess', SimpleNamespace(
+        Popen=lambda *_args, **_kwargs: Process(), DEVNULL=launcher.subprocess.DEVNULL))
+    with pytest.raises(AtlasError, match='service startup deadline expired'):
+        launcher.ensure_service({'service_root': str(root)})
+    assert exited
+    with FileLock(root / 'startup.lock'):
+        pass
+
+
+@pytest.mark.parametrize('expires', [False, True])
+def test_service_startup_bounds_archive_staging_lock(tmp_path, monkeypatch, expires):
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    import threading
+    from types import SimpleNamespace
+
+    from knowledge_atlas import http_api, operations
+    from knowledge_atlas.locks import FileLock
+
+    context = ServiceContext(tmp_path / 'service')
+    queued = submit(context, request(path=str(tmp_path / 'atlas')))
+    registry = context.service_root / 'operations.sqlite3'
+    original = registry.read_bytes()
+    app = http_api.create_app(context)
+    moment = 0
+    held = threading.Event()
+    monkeypatch.setattr(operations, 'time', SimpleNamespace(monotonic=lambda: moment, sleep=time.sleep))
+    flock = operations.fcntl.flock
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with operations._archive_staging_lock(context):
+                inode = (context.service_root / 'archive-staging.lock').stat().st_ino
+
+                def observe_lock(descriptor, flags):
+                    try:
+                        return flock(descriptor, flags)
+                    except BlockingIOError:
+                        fd = descriptor if isinstance(descriptor, int) else descriptor.fileno()
+                        if os.fstat(fd).st_ino == inode:
+                            held.set()
+                        raise
+
+                monkeypatch.setattr(operations.fcntl, 'flock', observe_lock)
+                startup = executor.submit(app.start, deadline=5)
+                assert held.wait(timeout=10)
+                assert not (context.service_root / 'discovery.json').exists()
+                assert not (context.service_root / 'token').exists()
+                assert registry.read_bytes() == original
+                if expires:
+                    moment = 10
+                    with pytest.raises(AtlasError, match='service startup deadline expired') as failure:
+                        startup.result(timeout=10)
+                    assert failure.value.code == 'service_unavailable'
+                    assert app.dispatcher.thread is None
+                    with FileLock(context.service_root / 'service.lock'):
+                        pass
+            if expires:
+                assert inspect_operation(context, queued.operation_id).state == 'queued'
+                assert registry.read_bytes() == original
+                app = http_api.create_app(context).start(deadline=15)
+            else:
+                assert startup.result(timeout=10) is app
+            result = wait_for(context, queued.operation_id, 'succeeded')
+            assert result.attempt == queued.attempt
+    finally:
+        if app.server is not None:
+            app.stop(wait=True)
+
+
 def test_stale_empty_atlas_request_has_no_canonical_effect(tmp_path):
     context = ServiceContext(tmp_path/'service')
     operation = submit(context, ActionRequest('atlas.create', request_id=str(uuid.uuid4()),
@@ -845,22 +1128,22 @@ def test_registry_preflight_admits_reads_while_current_writer_progresses(tmp_pat
     service = ServiceContext(tmp_path / 'service')
     project = create_project(service, tmp_path / 'project')
     path = service.service_root / 'operations.sqlite3'
-    stop = tmp_path / 'stop-writer'
-    script = """import sqlite3, sys, time
-from pathlib import Path
+    script = """import select, sqlite3, sys
 db = sqlite3.connect(sys.argv[1], isolation_level=None)
-deadline = time.monotonic() + 20
 count = 0
-while time.monotonic() < deadline and not Path(sys.argv[3]).exists():
+while True:
     count += 1
     db.execute('UPDATE atlases SET git_url=? WHERE atlas_id=?',
                (f'https://example.invalid/project?revision={count}', sys.argv[2]))
     if count == 1:
         print('writing', flush=True)
+    # Give readers a turn and stop when the test closes its end of the pipe.
+    if select.select([sys.stdin], [], [], 0.01)[0]:
+        break
 db.close()
 """
-    proc = subprocess.Popen([sys.executable, '-c', script, str(path), project, str(stop)],
-                            stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen([sys.executable, '-c', script, str(path), project],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert proc.stdout.readline().strip() == 'writing'
         observed = []
@@ -871,9 +1154,15 @@ db.close()
             observed.append(int(binding.git_url.rsplit('=', 1)[1]))
         assert observed[-1] > observed[0] and proc.poll() is None
     finally:
-        stop.touch()
-        assert proc.wait(timeout=10) == 0
-        proc.stdout.close()
+        proc.stdin.close()
+        try:
+            assert proc.wait(timeout=10) == 0
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            proc.stdout.close()
 
 
 @pytest.mark.parametrize('selection', [

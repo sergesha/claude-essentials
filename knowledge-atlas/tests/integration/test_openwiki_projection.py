@@ -23,6 +23,7 @@ from knowledge_atlas.core.knowledge import propose_records
 from knowledge_atlas.core.native_projection import NativeProjection, canonical_record
 from knowledge_atlas.core.publication import Publications
 from knowledge_atlas.core.reader import AtlasReader
+from knowledge_atlas.core.serving import source_metadata
 from knowledge_atlas.core.source_intake import CaptureRequest
 from knowledge_atlas.core.source_pipeline import assemble_sources
 
@@ -114,7 +115,7 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
             'base_publication':prior},profile)
         assert pubs.ready()==prior
         projection=NativeProjection(store,graph,runtime/'model/tokenizer.json',runtime/'chunking.py',cache)
-        publication=pubs.publish(content,projection.build)
+        publication=pubs.publish(content, projection.build)
         assert pubs.ready()==publication
         receipt=pubs.read(publication)
         assert receipt['content_commit']==content and receipt['ready'] is True
@@ -128,11 +129,13 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         receipt=pubs.read(publication);content=receipt['content_commit'];snapshot=store.read(content)
         expected={r['@id']:r for r in records_for(snapshot,content)}
         allowed.update(expected)
-        reader=AtlasReader(store,url,lambda:allowed,publication=publication)
+        reader=AtlasReader(store,url,lambda:allowed,publication=publication,ordinary=True)
+        expected_native = {rid: source_metadata(row) if row['kind'] == 'source' else row
+                           for rid, row in expected.items()}
         # Exact actual native commit, including metadata in every graph Record.
         actual={canonical_record(d)['@id']:canonical_record(d) for d in
                 reader.graph.documents(reader.receipt['graph_commit']) if d['@type']=='Record'}
-        assert actual=={rid:canonical_record(record) for rid,record in expected.items()}
+        assert actual=={rid:canonical_record(record) for rid,record in expected_native.items()}
         source_id=next(rid for rid,r in expected.items() if r['kind']=='source' and json.loads(r['payload'])['source_id']=='a')
         page_id=next(rid for rid,r in expected.items() if r['kind']=='wiki')
         proof=json.loads(actual[source_id]['payload'])['original_provenance']
@@ -140,8 +143,11 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         assert_evidence(snapshot,raw,quote)
         native_claims=json.loads(actual[page_id]['payload'])['native_claims']
         assert native_claims==snapshot['wiki']['openwiki']['resolved_claims']
-        assert reader.retrieve_evidence(source_id)['record']['text']==quote+'\n'
+        source = reader.retrieve_evidence(source_id)
+        assert source['record']['text'] == ''
+        assert reader.inspect_source(source)['record']['text'] == quote + '\n'
         assert reader.answer(source_id,{})['status']=='retrieval_only'
+        assert reader.answer(page_id,{})['status']=='retrieval_only'
         semantic=next(rid for rid in expected if rid.startswith('Record/knowledge-'))
         supported=reader.answer(semantic,{'dry':True},valid_at='2026-10-01')
         assert supported['status']=='supported' and supported['result']==quote
@@ -150,14 +156,20 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         assert reader.answer(semantic,{'dry':True},valid_at='2027-02-01')['status']=='inapplicable'
         # Use the actual native FTS, vector and hybrid readers with explicit
         # eligibility. We assert exact binding, not a numerical ranking score.
+        ranked_chunks = set()
         for mode in ('fts','vector','hybrid'):
-            result=reader.search('Report A '+('Luma' if quote==A else 'Sora'),mode=mode,count=1,eligible=[source_id])
+            query = 'Report A '+('Luma' if quote==A else 'Sora')
+            result=reader.search(query,mode=mode,count=1,eligible=[page_id])
             assert result['status']=='matches',result
             assert result['graph_commit']==reader.receipt['graph_commit']
-            assert result['hits'][0]['record']['@id']==source_id
-            assert result['hits'][0]['record']['text']==quote+'\n'
+            assert result['hits'][0]['record']['@id']==page_id
+            assert quote in result['hits'][0]['record']['text']
+            ranked_chunks.update(reader.graph.trace[-1]['request_body']['doc_id'])
             evidence.append({'publication':publication,'mode':mode,'result':result,
                              'native_search_trace':reader.graph.trace[-1]})
+            from knowledge_atlas.contracts import AtlasError
+            with pytest.raises(AtlasError, match='unsupported_operation'):
+                reader.search(query, mode=mode, count=1, eligible=[source_id])
         # Current policy still applies to historical material and its derived
         # page. Denying selected source proof cannot expose its dependent page.
         allowed.remove(source_id)
@@ -168,10 +180,10 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         git_sources=[rid for rid,r in expected.items() if r['kind']=='source' and json.loads(r['payload'])['source_id']=='b']
         assert len(git_sources)==(0 if withdrawn else 1)
         if git_sources:
-            assert reader.retrieve_evidence(git_sources[0])['record']['text']==B+'\n'
+            assert reader.inspect_source(reader.retrieve_evidence(git_sources[0]))['record']['text']==B+'\n'
         return {'publication':publication,'content':content,'page':page_id,'source':source_id,
                 'git_source':git_sources[0] if git_sources else None,'semantic':semantic,
-                'record_count':len(expected),'receipt':receipt}
+                'record_count':len(expected),'receipt':receipt,'ranked_chunks':sorted(ranked_chunks)}
 
     # Each projection must be built from real retained candidate bytes, in the
     # same native database, using the actual model and plugin.
@@ -182,7 +194,8 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         c0,s0=compile_selected(store,identity,base,'initial',[docx],[A,B],initial_git)
         assert s0['source_capture']['checkpoints']=={'native-git':initial_git}
         assert Publications(store).ready() is None
-        p0,a0=actual_publish(store,graph,runtime,cache,governed_proposal(store,c0,A,None),'2026-12-10T12:01:00Z')
+        p0,a0=actual_publish(store,graph,runtime,cache,governed_proposal(store,c0,A,None),
+                             '2026-12-10T12:01:00Z')
         first=exact_graph_read(store,graph.url,p0,A,raw)
         assert stats(native['bridge'])['inference_calls']>0
 
@@ -191,11 +204,12 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         assert Publications(store).ready()==p0
         # Unaccepted correction must not replace old searchable publication.
         pending_reader=AtlasReader(store,graph.url,lambda:allowed)
-        assert pending_reader.retrieve_evidence(first['source'])['record']['text']==A+'\n'
+        assert pending_reader.inspect_source(pending_reader.retrieve_evidence(first['source']))['record']['text']==A+'\n'
         p1,a1=actual_publish(store,graph,runtime,cache,governed_proposal(store,c1,CORRECTED,p0),'2026-12-10T12:02:00Z')
         corrected=exact_graph_read(store,graph.url,p1,CORRECTED,raw2)
         assert corrected['source']==first['source'] and corrected['page']==first['page']
         assert corrected['receipt']['graph_commit']!=first['receipt']['graph_commit']
+        assert set(corrected['ranked_chunks']).isdisjoint(first['ranked_chunks'])
 
         c2,s2=compile_selected(store,identity,a1,'withdrawal',[],[CORRECTED],withdrawn_git)
         assert s2['source_capture']['checkpoints']=={'native-git':withdrawn_git}
@@ -203,7 +217,7 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         assert Publications(store).ready()==p1
         p2,a2=actual_publish(store,graph,runtime,cache,c2,'2026-12-10T12:03:00Z')
         current=exact_graph_read(store,graph.url,p2,CORRECTED,raw2,withdrawn=True)
-        current_reader=AtlasReader(store,graph.url,lambda:allowed)
+        current_reader=AtlasReader(store,graph.url,lambda:allowed,ordinary=True)
         assert current_reader.retrieve_evidence(first['git_source']) is None
         assert current_reader.search('Trial B',mode='hybrid',count=1,eligible=[first['git_source']])['status']=='no_eligible_records'
         historical=exact_graph_read(store,graph.url,p0,A,raw)
@@ -233,6 +247,87 @@ def test_openwiki_capture_native_projection_history_rebuild(runtime_configuratio
         assert Publications(restored).ready()==p2
         (tmp_path/'native-after-rebuild.json').write_text(json.dumps({'result':result,'before':before,
             'document_rebuild_stats':after,'final_query_stats':stats(rebuilt['bridge']),'searches':evidence},indent=2))
+
+
+@pytest.mark.skipif(not (os.environ.get('KNOWLEDGE_ATLAS_OPENWIKI_ROOT') and os.environ.get('POC9_EXTRACT_BIN')),
+                    reason='actual OpenWiki and Utopia runtimes required')
+def test_native_wiki_retains_material_decision_context_without_archives(native_graph, tmp_path, monkeypatch):
+    from dataclasses import replace
+    from knowledge_atlas.actions.reads import read_action
+    from knowledge_atlas.contracts import ActionContext, ActionRequest, ServiceContext
+    from knowledge_atlas.core import model_config
+    from knowledge_atlas.core.openwiki_extraction import extract_native
+    from knowledge_atlas.core.openwiki_stage import OpenWikiStage
+    from knowledge_atlas.runtime import _assets
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from acceptance_fixture import review_acceptance
+    from test_openwiki_ingest import Fixture, WHEN, native_wire_answer, project
+    from test_openwiki_stage import source_set
+
+    material = {
+        'fallback': 'Adopted: Cedar is available only if the primary trial fails.',
+        'exception': 'No fallback is permitted during a safety suspension.',
+        'proposal': 'Birch is a proposed alternative awaiting review.',
+        'pending': 'The handover condition remains unresolved.',
+    }
+    store, identity, base = project(tmp_path)
+    sources, rows = source_set({key: value + '\n' for key, value in material.items()}, commit=base)
+    sources = replace(sources, project_id=identity)
+    author = Fixture()
+    author.current = list(material.values())
+    wiki = asyncio.run(OpenWikiStage(tmp_path / 'wiki').run_agent(sources, rows, author.author, recorded_at=WHEN))
+    assert {row['text'] for row in wiki['openwiki']['resolved_claims']} == set(material.values())
+    pages = {row['path'] + row['filename']: row['content'] for row in wiki['pages']}
+    text, = pages.values()
+    assert all(value in text for value in material.values())
+
+    def extract(request):
+        assert all(value in request['messages'][-1]['content'] for value in material.values())
+        spans = [('Cedar', 'primary trial'), ('fallback', 'safety suspension'),
+                 ('Birch', 'proposed alternative'), ('handover condition', 'unresolved')]
+        return native_wire_answer([[quote, subject, 'describes', obj, None, None, None, None]
+                                   for quote, (subject, obj) in zip(material.values(), spans)])
+
+    extraction = extract_native(wiki, pages, extract, model_profile={'model': 'fixture'}, max_workers=1)
+    assert {row['quote'] for row in extraction['statements']} == set(material.values())
+    candidate = store.snapshot(wiki, extraction, {}, recorded_at=WHEN, source_set=sources)['commit']
+    pubs = Publications(store)
+    profile = json.loads((_assets() / 'embedding-profile.json').read_text())
+    content = review_acceptance(pubs, candidate, {'decision': 'accept', 'kind': 'synthetic', 'actor': 'Fixture',
+        'reason': 'Verify knowledge-only evidence with synthetic qualifiers', 'accepted_at': WHEN,
+        'base_publication': None}, profile)
+    runtime = native_graph['runtime']
+    graph = native_graph['graph']
+    builder = NativeProjection(store, graph, runtime / 'model/tokenizer.json', runtime / 'chunking.py',
+                               native_graph['cache'])
+    publication = pubs.publish(content, builder.build)
+    module = store.read(content)['manifest']['modules']['sources']
+    archive = store.module_path(store.root, module)
+    archive.rename(archive.with_name(archive.name + '-offline'))
+
+    def answer(request):
+        assert request['publication'] == publication
+        assert all(row['kind'] != 'source' for row in request['evidence'])
+        page = next(row for row in request['evidence'] if row['kind'] == 'wiki')
+        assert all(value in page['text'] for value in material.values())
+        return {'coverage': 'partial', 'answer': 'Cedar requires a failed trial and no suspension.',
+                'citations': [page['record_id']], 'unknowns': ['Approval expiration is unspecified.']}
+
+    monkeypatch.setattr(model_config, 'ConfiguredModels', lambda **kwargs: answer)
+    configuration = {'graph': {'url': graph.url}}
+    service = ServiceContext(tmp_path / 'service', configuration=configuration)
+    request = ActionRequest('question.ask', publication=publication, payload={
+        'question': 'Compare the fallback conditions and proposal. Is there an approval expiration?', 'count': 10,
+    })
+    result = read_action(ActionContext(service, request, store.base, service.service_root, configuration))
+    assert result.publication == publication
+    assert result.data['coverage'] == 'partial'
+    assert result.data['unknowns'] == ['Approval expiration is unspecified.']
+    page_id, = result.data['citations']
+    page = read_action(ActionContext(service, ActionRequest('wiki.read', publication=publication,
+        payload={'page_id': page_id}), store.base, service.service_root, configuration))
+    assert all(value in page.data['page']['content'] for value in material.values())
 
 
 @pytest.mark.skipif(not (os.environ.get('KNOWLEDGE_ATLAS_OPENWIKI_ROOT') and os.environ.get('POC9_EXTRACT_BIN')),

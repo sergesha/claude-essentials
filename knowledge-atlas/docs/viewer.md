@@ -144,8 +144,9 @@ actual status in the inspector. Publication acceptance, including synthetic demo
 acceptance, is not a guarantee of truth. No confidence score is invented.
 
 Use **Read wiki page** or **Follow recorded references** to inspect the actual
-record in the selected publication. Source records expose their full retained
-text. A saved provenance citation with exact character offsets and a matching quote
+record in the selected publication. Use **Open retained source text** to inspect
+the rendering when the selected publication has an available archive. A saved
+provenance citation with exact character offsets and a matching quote
 can be opened with **Inspect cited fragment in this version**; the matching text
 is highlighted, with Unicode codepoint offsets preserved. If the locator is absent
 or fails verification, the inspector explicitly identifies the whole-document
@@ -159,12 +160,12 @@ Changing the sidebar's knowledge version clears the graph, search results and
 inspector. All new reads use that version; late old responses cannot repopulate
 it. Pending proposals are not shown as published graphs.
 
-Each neighborhood request returns at most 40 records; the displayed accumulation
+Each neighborhood request returns at most 40 records. The displayed accumulation
 is capped at 150 objects and 500 connections. Limit messages describe a partial
-view, never proof that other relationships do not exist. The existing backend
-reads the full selected TerminusDB projection before bounding the result, so this
-release is qualified for the small demonstration atlases, not large-scale graph
-traversal. Graph comparison overlays and arbitrary pathfinding are deferred.
+view, never proof that other relationships do not exist. Prepared publications
+use their retained adjacency and verify the returned knowledge against the exact
+TerminusDB projection. Graph comparison overlays and arbitrary pathfinding are
+deferred.
 Cytoscape.js 3.35.0 is bundled locally with its MIT license; no CDN or additional
 service is needed.
 

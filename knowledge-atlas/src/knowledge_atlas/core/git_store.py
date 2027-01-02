@@ -24,6 +24,12 @@ def git(repo,*args,binary=False,data=None):
     return result.stdout if binary else result.stdout.decode().strip()
 
 
+def commit_parents(repo, revision):
+    """Read parent identities without opening any parent objects."""
+    headers = git(repo, 'cat-file', 'commit', revision).split('\n\n', 1)[0].splitlines()
+    return [line.removeprefix('parent ') for line in headers if line.startswith('parent ')]
+
+
 def _json(path,value):
     write_private(path,json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2)+'\n')
 
