@@ -325,6 +325,27 @@ def test_vectorlink_readiness_waits_for_current_process(tmp_path, monkeypatch):
     assert polls == [True]
 
 
+@pytest.mark.parametrize(('exit_code', 'diagnostic'), [
+    (None, 'VectorLink readiness timeout.*graph.log'),
+    (7, 'graph exited 7'),
+])
+def test_vectorlink_readiness_reports_failure_without_accepting_previous_marker(
+        tmp_path, monkeypatch, exit_code, diagnostic):
+    from types import SimpleNamespace
+
+    module = deployment()
+    supervisor = module.Supervisor(tmp_path)
+    log = tmp_path / 'graph.log'
+    log.write_bytes(b'[vectorlink] embedded engine initialized | data_dir=/previous\n')
+    previous_size = log.stat().st_size
+    supervisor.children.append(('graph', SimpleNamespace(poll=lambda: exit_code, returncode=exit_code)))
+    times = iter((0, 1))
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: next(times), sleep=lambda _: None))
+
+    with pytest.raises(RuntimeError, match=diagnostic):
+        supervisor.ready_vectorlink(previous_size, deadline=.5)
+
+
 def startup_config(tmp_path, monkeypatch, *, runtime_check=None, supply_profiles=True):
     module = deployment()
     data = tmp_path / 'data'
