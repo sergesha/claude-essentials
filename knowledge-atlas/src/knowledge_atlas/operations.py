@@ -5,6 +5,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import multiprocessing
 import os
 from pathlib import Path
@@ -43,21 +44,33 @@ def _sqlite_busy(error):
         getattr(error, 'sqlite_errorcode', 0) & 0xFF) == sqlite3.SQLITE_BUSY
 
 
+def require_startup_time(deadline, busy=None):
+    remaining = deadline - time.monotonic()
+    if not math.isfinite(remaining) or remaining <= 0:
+        if busy is not None:
+            raise AtlasError('busy', 'service startup timed out waiting for the SQLite registry lock', 409) from busy
+        raise AtlasError('service_unavailable', 'service startup deadline expired', 503)
+    return remaining
+
+
 def retry_startup_registry(deadline, operation, *args):
     from .storage import bound_sqlite_wait
 
+    busy = None
     with bound_sqlite_wait(deadline):
         while True:
+            require_startup_time(deadline, busy)
             try:
-                return operation(*args)
+                result = operation(*args)
             except (AtlasError, sqlite3.OperationalError) as error:
                 cause = error.__cause__ if isinstance(error, AtlasError) and error.code == 'busy' else error
                 if not _sqlite_busy(cause):
                     raise
-                remaining = deadline - time.monotonic()
-                if remaining <= .05:
-                    raise AtlasError('busy', 'service startup timed out waiting for the SQLite registry lock', 409) from cause
-                time.sleep(.05)
+                busy = cause
+                time.sleep(min(.05, require_startup_time(deadline, busy)))
+            else:
+                require_startup_time(deadline)
+                return result
 
 
 def _verify_registry(db):
@@ -565,13 +578,19 @@ class Dispatcher:
             with _archive_staging_lock(self.context):
                 _retained_archive_bytes(self.context)
 
-    def start(self, *, prepared=False):
+    def start(self, *, prepared=False, ready=None):
         import threading
         if self.thread is not None and self.thread.is_alive(): return
         if not prepared:
             self.prepare_start()
         self.stopping.clear()
-        self.thread = threading.Thread(target=self._loop, name='atlas-dispatcher', daemon=True)
+
+        def run():
+            if ready is not None:
+                ready.wait()
+            self._loop()
+
+        self.thread = threading.Thread(target=run, name='atlas-dispatcher', daemon=True)
         self.thread.start()
 
     def _loop(self):

@@ -353,6 +353,97 @@ def test_service_startup_handles_sqlite_lock_during_archive_reconciliation(tmp_p
             app.stop(wait=True)
 
 
+@pytest.mark.parametrize('phase', ['before', 'initialize', 'reconcile', 'discovery'])
+def test_service_startup_never_announces_ready_after_deadline(tmp_path, monkeypatch, phase):
+    from types import SimpleNamespace
+    from knowledge_atlas import http_api, operations
+    from knowledge_atlas.locks import FileLock
+
+    context = ServiceContext(tmp_path / 'service')
+    queued = submit(context, request(path=str(tmp_path / 'atlas')))
+    registry = context.service_root / 'operations.sqlite3'
+    original = registry.read_bytes()
+    moment = 10 if phase == 'before' else 0
+    phases = []
+
+    def observe(label, function):
+        def call(*args, **kwargs):
+            nonlocal moment
+            result = function(*args, **kwargs)
+            phases.append(label)
+            if phase == label:
+                moment = 10
+            return result
+        return call
+
+    monkeypatch.setattr(operations, 'time', SimpleNamespace(monotonic=lambda: moment))
+    monkeypatch.setattr(http_api, 'initialize_service_storage',
+                        observe('initialize', http_api.initialize_service_storage))
+    app = http_api.create_app(context)
+    monkeypatch.setattr(app.dispatcher, 'prepare_start', observe('reconcile', app.dispatcher.prepare_start))
+    write = http_api.write_private
+
+    def observe_discovery(path, *args):
+        if path.name == 'discovery.json':
+            return observe('discovery', write)(path, *args)
+        return write(path, *args)
+
+    monkeypatch.setattr(http_api, 'write_private', observe_discovery)
+    with pytest.raises(AtlasError, match='service startup deadline expired') as failure:
+        app.start(deadline=5)
+    assert failure.value.code == 'service_unavailable'
+    assert phases == {'before': [], 'initialize': ['initialize'], 'reconcile': ['initialize', 'reconcile'],
+                      'discovery': ['initialize', 'reconcile', 'discovery']}[phase]
+    assert app.server is None and (app.thread is None or not app.thread.is_alive())
+    assert app.dispatcher.thread is None or not app.dispatcher.thread.is_alive()
+    assert not (context.service_root / 'discovery.json').exists()
+    assert not (context.service_root / 'token').exists()
+    assert registry.read_bytes() == original
+    assert inspect_operation(context, queued.operation_id).state == 'queued'
+    assert not (tmp_path / 'atlas').exists()
+    with FileLock(context.service_root / 'service.lock'), operations._archive_staging_lock(context):
+        pass
+
+
+def test_launcher_discards_query_that_succeeds_after_startup_deadline(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from knowledge_atlas import launcher, operations
+    from knowledge_atlas.locks import FileLock
+
+    root = tmp_path / 'service'
+    moment = 0
+    exited = False
+    clock = SimpleNamespace(monotonic=lambda: moment)
+    monkeypatch.setattr(operations, 'time', clock)
+    monkeypatch.setattr(launcher, 'time', clock)
+
+    class Process:
+        def poll(self):
+            return 0 if exited else None
+
+        def terminate(self):
+            nonlocal exited
+            exited = True
+
+        def wait(self, *, timeout):
+            assert exited
+
+    def request_status(_path, *, timeout):
+        nonlocal moment
+        (root / 'discovery.json').write_text('{}')
+        moment = operations.SERVICE_STARTUP_SECONDS + 1
+        return {'version': 'fixture'}
+
+    monkeypatch.setattr(launcher, 'AtlasClient', lambda _root: SimpleNamespace(request=request_status))
+    monkeypatch.setattr(launcher, 'subprocess', SimpleNamespace(
+        Popen=lambda *_args, **_kwargs: Process(), DEVNULL=launcher.subprocess.DEVNULL))
+    with pytest.raises(AtlasError, match='service startup deadline expired'):
+        launcher.ensure_service({'service_root': str(root)})
+    assert exited
+    with FileLock(root / 'startup.lock'):
+        pass
+
+
 def test_stale_empty_atlas_request_has_no_canonical_effect(tmp_path):
     context = ServiceContext(tmp_path/'service')
     operation = submit(context, ActionRequest('atlas.create', request_id=str(uuid.uuid4()),

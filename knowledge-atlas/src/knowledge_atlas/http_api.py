@@ -13,7 +13,7 @@ from . import __version__
 from .api_models import parse_request, schema
 from .contracts import ATTRIBUTION_CHANNELS, ActionContext, AtlasError
 from .operations import (SERVICE_STARTUP_SECONDS, Dispatcher, initialize_service_storage,
-                         inspect_operation, resume, retry_startup_registry, submit)
+                         inspect_operation, require_startup_time, resume, retry_startup_registry, submit)
 from .locks import FileLock
 from .providers.base import ProviderError
 from .atomic import write_private
@@ -65,12 +65,14 @@ class LocalApp:
             deadline = time.monotonic() + SERVICE_STARTUP_SECONDS
         retry_startup_registry(deadline, initialize_service_storage, self.context)
         self.lock.__enter__()
+        ready = threading.Event()
+        admitted = False
+        token_path = self.context.service_root / 'token'
+        token_written = False
         try:
             retry_startup_registry(deadline, self.dispatcher.prepare_start)
             os.chmod(self.context.service_root,0o700)
-            token_path=self.context.service_root/'token'
             self.token = secrets.token_urlsafe(32)
-            write_private(token_path,self.token)
             app=self
             class Handler(BaseHTTPRequestHandler):
                 protocol_version = "HTTP/1.1"
@@ -155,16 +157,41 @@ class LocalApp:
                 do_POST=handle_request
             self.server=LocalHTTPServer(('127.0.0.1',0),Handler)
             self.endpoint='http://127.0.0.1:'+str(self.server.server_port)
-            write_private(self.context.service_root/'discovery.json',json.dumps({'version':__version__,'endpoint':self.endpoint,'pid':os.getpid()}))
-            self.dispatcher.start(prepared=True)
-            self.thread=threading.Thread(target=self.server.serve_forever,daemon=True)
+
+            def serve():
+                ready.wait()
+                if admitted:
+                    self.server.serve_forever()
+
+            require_startup_time(deadline)
+            self.dispatcher.start(prepared=True, ready=ready)
+            self.thread=threading.Thread(target=serve,daemon=True)
             self.thread.start()
+            require_startup_time(deadline)
+            write_private(token_path,self.token)
+            token_written = True
+            require_startup_time(deadline)
+            write_private(self.context.service_root/'discovery.json',json.dumps({'version':__version__,'endpoint':self.endpoint,'pid':os.getpid()}))
+            require_startup_time(deadline)
+            admitted = True
+            ready.set()
             return self
         except BaseException:
-            if self.server:
-                self.server.server_close()
-            (self.context.service_root / 'discovery.json').unlink(missing_ok=True)
-            self.lock.__exit__()
+            try:
+                admitted = False
+                self.dispatcher.stopping.set()
+                ready.set()
+                for thread in (self.thread, self.dispatcher.thread):
+                    if thread is not None and thread.is_alive():
+                        thread.join()
+                if self.server:
+                    self.server.server_close()
+                    self.server = None
+                (self.context.service_root / 'discovery.json').unlink(missing_ok=True)
+                if token_written:
+                    token_path.unlink(missing_ok=True)
+            finally:
+                self.lock.__exit__()
             raise
 
     def begin_stop(self,*,wait=False):

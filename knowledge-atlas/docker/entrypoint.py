@@ -25,7 +25,8 @@ from knowledge_atlas.client import AtlasClient
 from knowledge_atlas.contracts import AtlasError
 from knowledge_atlas.launcher import service_context
 from knowledge_atlas.operations import (SERVICE_STARTUP_SECONDS, check_service_storage,
-                                        initialize_service_storage, read_registry, retry_startup_registry)
+                                        initialize_service_storage, read_registry, require_startup_time,
+                                        retry_startup_registry)
 from knowledge_atlas.storage import check_graph_state, directory_lock
 from knowledge_atlas.providers.base import ProviderError
 from knowledge_atlas.providers.config import default_profiles, resolve_profiles
@@ -58,8 +59,10 @@ class Supervisor:
         while time.monotonic() < deadline:
             self.check()
             try:
-                with urllib.request.urlopen(endpoint, timeout=1):
-                    return
+                with urllib.request.urlopen(endpoint, timeout=min(1, max(0, deadline - time.monotonic()))):
+                    if time.monotonic() < deadline:
+                        return
+                    break
             except OSError:
                 time.sleep(.2)
         raise RuntimeError(f'readiness timeout: {endpoint}; inspect {self.logs}')
@@ -73,7 +76,9 @@ class Supervisor:
                 self.check()
                 current.seek(start)
                 if b'[vectorlink] embedded engine initialized |' in current.read():
-                    return
+                    if time.monotonic() < deadline:
+                        return
+                    break
                 time.sleep(.2)
         raise RuntimeError(f'VectorLink readiness timeout; inspect {log}')
 
@@ -323,20 +328,23 @@ def start_components(runtime, data):
         graph_log_start = graph_log.stat().st_size if graph_log.exists() else 0
         graph_deadline = time.monotonic() + 90
         graph_process = supervisor.launch('graph', graph + ['serve'], env)
-        supervisor.ready(graph_process, 'http://127.0.0.1:9403/api/v1/health')
+        supervisor.ready(graph_process, 'http://127.0.0.1:9403/api/v1/health', require_startup_time(graph_deadline))
         supervisor.ready_vectorlink(graph_log_start, graph_deadline)
         deadline = time.monotonic() + 30
         supervisor.launch('service', [sys.executable, '-m', 'knowledge_atlas.cli', 'serve',
                                     '--config', data / 'service-config.json', '--startup-deadline', str(deadline)], env)
         while True:
             supervisor.check()
+            require_startup_time(deadline)
             try:
-                AtlasClient(data / 'service').request('/v1/status')
-                break
+                client = AtlasClient(data / 'service')
+                client.request('/v1/status', timeout=min(1, require_startup_time(deadline)))
             except Exception:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError('Atlas service readiness timeout; inspect logs')
-                time.sleep(.2)
+                time.sleep(min(.2, require_startup_time(deadline)))
+            else:
+                supervisor.check()
+                require_startup_time(deadline)
+                break
         print('Knowledge Atlas ready', flush=True)
         while True:
             supervisor.check()

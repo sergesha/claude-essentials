@@ -9,7 +9,8 @@ from .contracts import AtlasError,RuntimeConfig,ServiceContext
 from .locks import FileLock,is_locked
 from .http_api import create_app,write_private
 from .client import AtlasClient
-from .operations import SERVICE_STARTUP_SECONDS, initialize_service_storage, retry_startup_registry
+from .operations import (SERVICE_STARTUP_SECONDS, initialize_service_storage,
+                         require_startup_time, retry_startup_registry)
 from .providers.base import ProviderError
 from .providers.config import resolve_profiles
 
@@ -65,26 +66,46 @@ def ensure_service(config):
     deadline=time.monotonic()+SERVICE_STARTUP_SECONDS
     retry_startup_registry(deadline, initialize_service_storage, context)
     while True:
+        require_startup_time(deadline)
         try:
             with FileLock(root/'startup.lock'):
                 if is_locked(root/'service.lock'):
                     client=AtlasClient(root)
-                    client.request('/v1/status')
-                    return json.loads((root/'discovery.json').read_text())
+                    client.request('/v1/status', timeout=min(1, require_startup_time(deadline)))
+                    discovery = json.loads((root/'discovery.json').read_text())
+                    require_startup_time(deadline)
+                    return discovery
                 path=root/'launch-config.json'
                 write_private(path,json.dumps(config))
+                require_startup_time(deadline)
                 with (root/'service.log').open('ab') as log:
                     process=subprocess.Popen([sys.executable,'-m','knowledge_atlas.cli','serve','--config',str(path),
                                               '--startup-deadline',str(deadline)],
                         stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True,
                         env={**os.environ,'PYTHONPATH':str(Path(__file__).resolve().parent.parent)})
-                while time.monotonic()<deadline:
-                    if process.poll() is not None:raise AtlasError('service_unavailable','service exited; inspect service.log',503)
-                    try:
-                        client=AtlasClient(root);client.request('/v1/status')
-                        return json.loads((root/'discovery.json').read_text())
-                    except (OSError,ValueError,AtlasError):time.sleep(.05)
-                raise AtlasError('service_unavailable','service startup timed out; inspect service.log',503)
+                try:
+                    while True:
+                        require_startup_time(deadline)
+                        if process.poll() is not None:
+                            raise AtlasError('service_unavailable', 'service exited; inspect service.log', 503)
+                        try:
+                            client = AtlasClient(root)
+                            client.request('/v1/status', timeout=min(1, require_startup_time(deadline)))
+                            discovery = json.loads((root/'discovery.json').read_text())
+                        except (OSError, ValueError, AtlasError):
+                            time.sleep(min(.05, require_startup_time(deadline)))
+                        else:
+                            require_startup_time(deadline)
+                            return discovery
+                except BaseException:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=1)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                    raise
         except AtlasError as error:
             if error.code!='busy' or time.monotonic()>=deadline:raise
             time.sleep(.05)

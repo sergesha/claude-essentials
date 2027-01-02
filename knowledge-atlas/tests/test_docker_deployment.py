@@ -346,6 +346,39 @@ def test_vectorlink_readiness_reports_failure_without_accepting_previous_marker(
         supervisor.ready_vectorlink(previous_size, deadline=.5)
 
 
+def test_docker_does_not_announce_status_that_arrives_after_startup_deadline(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from knowledge_atlas import operations
+    from knowledge_atlas.contracts import AtlasError
+
+    module = deployment()
+    data = tmp_path / 'data'
+    data.mkdir()
+    moment = 0
+    clock = SimpleNamespace(monotonic=lambda: moment)
+    monkeypatch.setattr(operations, 'time', clock)
+    monkeypatch.setattr(module, 'time', clock)
+    monkeypatch.setattr(module, 'check_packaged_runtime', lambda *_: None)
+    monkeypatch.setattr(module, 'verify_provider', lambda *_: None)
+    monkeypatch.setattr(module.signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(module.Supervisor, 'ready', lambda *_: None)
+    monkeypatch.setattr(module.Supervisor, 'ready_vectorlink', lambda *_: None)
+
+    def launch(_self, _name, _command, _env):
+        return SimpleNamespace(wait=lambda **_kwargs: 0)
+
+    def request_status(_path, *, timeout):
+        nonlocal moment
+        moment = 31
+        return {'version': 'fixture'}
+
+    monkeypatch.setattr(module.Supervisor, 'launch', launch)
+    monkeypatch.setattr(module, 'AtlasClient', lambda _root: SimpleNamespace(request=request_status))
+    with pytest.raises(AtlasError, match='service startup deadline expired'):
+        module.start_components(tmp_path / 'runtime', data)
+    assert 'Knowledge Atlas ready' not in capsys.readouterr().out
+
+
 def startup_config(tmp_path, monkeypatch, *, runtime_check=None, supply_profiles=True):
     module = deployment()
     data = tmp_path / 'data'
