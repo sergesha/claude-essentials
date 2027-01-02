@@ -70,7 +70,7 @@ class LocalApp:
         token_path = self.context.service_root / 'token'
         token_written = False
         try:
-            retry_startup_registry(deadline, self.dispatcher.prepare_start)
+            retry_startup_registry(deadline, self.dispatcher.prepare_start, deadline)
             os.chmod(self.context.service_root,0o700)
             self.token = secrets.token_urlsafe(32)
             app=self

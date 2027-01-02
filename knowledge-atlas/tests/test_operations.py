@@ -444,6 +444,67 @@ def test_launcher_discards_query_that_succeeds_after_startup_deadline(tmp_path, 
         pass
 
 
+@pytest.mark.parametrize('expires', [False, True])
+def test_service_startup_bounds_archive_staging_lock(tmp_path, monkeypatch, expires):
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    import threading
+    from types import SimpleNamespace
+
+    from knowledge_atlas import http_api, operations
+    from knowledge_atlas.locks import FileLock
+
+    context = ServiceContext(tmp_path / 'service')
+    queued = submit(context, request(path=str(tmp_path / 'atlas')))
+    registry = context.service_root / 'operations.sqlite3'
+    original = registry.read_bytes()
+    app = http_api.create_app(context)
+    moment = 0
+    held = threading.Event()
+    monkeypatch.setattr(operations, 'time', SimpleNamespace(monotonic=lambda: moment, sleep=time.sleep))
+    flock = operations.fcntl.flock
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with operations._archive_staging_lock(context):
+                inode = (context.service_root / 'archive-staging.lock').stat().st_ino
+
+                def observe_lock(descriptor, flags):
+                    try:
+                        return flock(descriptor, flags)
+                    except BlockingIOError:
+                        fd = descriptor if isinstance(descriptor, int) else descriptor.fileno()
+                        if os.fstat(fd).st_ino == inode:
+                            held.set()
+                        raise
+
+                monkeypatch.setattr(operations.fcntl, 'flock', observe_lock)
+                startup = executor.submit(app.start, deadline=5)
+                assert held.wait(timeout=10)
+                assert not (context.service_root / 'discovery.json').exists()
+                assert not (context.service_root / 'token').exists()
+                assert registry.read_bytes() == original
+                if expires:
+                    moment = 10
+                    with pytest.raises(AtlasError, match='service startup deadline expired') as failure:
+                        startup.result(timeout=10)
+                    assert failure.value.code == 'service_unavailable'
+                    assert app.dispatcher.thread is None
+                    with FileLock(context.service_root / 'service.lock'):
+                        pass
+            if expires:
+                assert inspect_operation(context, queued.operation_id).state == 'queued'
+                assert registry.read_bytes() == original
+                app = http_api.create_app(context).start(deadline=15)
+            else:
+                assert startup.result(timeout=10) is app
+            result = wait_for(context, queued.operation_id, 'succeeded')
+            assert result.attempt == queued.attempt
+    finally:
+        if app.server is not None:
+            app.stop(wait=True)
+
+
 def test_stale_empty_atlas_request_has_no_canonical_effect(tmp_path):
     context = ServiceContext(tmp_path/'service')
     operation = submit(context, ActionRequest('atlas.create', request_id=str(uuid.uuid4()),

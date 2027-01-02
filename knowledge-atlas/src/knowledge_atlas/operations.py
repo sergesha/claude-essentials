@@ -374,11 +374,22 @@ _STAGED_ARCHIVE = 'restore-input.zip'
 
 
 @contextmanager
-def _archive_staging_lock(context):
+def _archive_staging_lock(context, deadline=None):
     # Keep file copies outside SQLite transactions while serializing admission
     # and orphan cleanup across all service processes.
     with (context.service_root / 'archive-staging.lock').open('a+b') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if deadline is None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            while True:
+                require_startup_time(deadline)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    time.sleep(min(.05, require_startup_time(deadline)))
+                else:
+                    require_startup_time(deadline)
+                    break
         yield
 
 
@@ -573,9 +584,9 @@ class Dispatcher:
         self.wakeup = threading.Event()
         self.thread = None
 
-    def prepare_start(self):
+    def prepare_start(self, deadline=None):
         if (self.context.service_root / 'attempts').exists():
-            with _archive_staging_lock(self.context):
+            with _archive_staging_lock(self.context, deadline):
                 _retained_archive_bytes(self.context)
 
     def start(self, *, prepared=False, ready=None):
