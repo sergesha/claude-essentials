@@ -306,6 +306,25 @@ def test_graph_client_uses_deployment_key_only_for_the_local_request(tmp_path, m
     assert len(requests) == 1
 
 
+def test_vectorlink_readiness_waits_for_current_process(tmp_path, monkeypatch):
+    module = deployment()
+    supervisor = module.Supervisor(tmp_path)
+    log = tmp_path / 'graph.log'
+    marker = b'[vectorlink] embedded engine initialized | data_dir=/fixture\n'
+    log.write_bytes(marker)
+    previous_size = log.stat().st_size
+    polls = []
+
+    def initialize_on_next_poll(_):
+        polls.append(True)
+        with log.open('ab') as current:
+            current.write(marker)
+
+    monkeypatch.setattr(module.time, 'sleep', initialize_on_next_poll)
+    supervisor.ready_vectorlink(previous_size, module.time.monotonic() + 2)
+    assert polls == [True]
+
+
 def startup_config(tmp_path, monkeypatch, *, runtime_check=None, supply_profiles=True):
     module = deployment()
     data = tmp_path / 'data'

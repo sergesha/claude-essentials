@@ -17,6 +17,7 @@ import time
 FORMAT = 3
 _PROBE_PROGRAM = Path(__file__).with_name('_sqlite_probe.py')
 _PROBE_PROTOCOL = b'atlas-sqlite-probe/2\n'
+_HEADER_INSPECTION_SECONDS = 10
 
 
 @contextmanager
@@ -37,12 +38,14 @@ def _snapshot_identity(path):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def _probe(*args):
+def _probe(*args, timeout=None):
     # A raw open/close in an SQLite host process can release the POSIX locks
     # of another connection to the same inode.
     try:
         result = subprocess.run([sys.executable, '-I', '-B', '-S', _PROBE_PROGRAM, *args],
-                                stdin=subprocess.DEVNULL, capture_output=True)
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError('SQLite inspection helper timed out') from error
     except OSError as error:
         raise RuntimeError(f'SQLite inspection helper could not start: {error}') from error
     if result.stdout == _PROBE_PROTOCOL:
@@ -87,10 +90,10 @@ def _verify_header(path, identity):
 
 
 def _inspect_header(path, original):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + _HEADER_INSPECTION_SECONDS
     while True:
         try:
-            reply = _probe('header', path)
+            reply = _probe('header', path, timeout=max(0, deadline - time.monotonic()))
         except FileNotFoundError as error:
             raise ValueError(f'{path.name} disappeared during inspection') from error
         if reply != b'changed':

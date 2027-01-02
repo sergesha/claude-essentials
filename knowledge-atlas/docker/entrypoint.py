@@ -63,6 +63,19 @@ class Supervisor:
                 time.sleep(.2)
         raise RuntimeError(f'readiness timeout: {endpoint}; inspect {self.logs}')
 
+    def ready_vectorlink(self, start, deadline):
+        # TerminusDB's HTTP health excludes the embedded indexer. The pinned
+        # runtime emits this marker after it installs the VectorLink engine.
+        log = self.logs / 'graph.log'
+        with log.open('rb') as current:
+            while time.monotonic() < deadline:
+                self.check()
+                current.seek(start)
+                if b'[vectorlink] embedded engine initialized |' in current.read():
+                    return
+                time.sleep(.2)
+        raise RuntimeError(f'VectorLink readiness timeout; inspect {log}')
+
     def close(self):
         for _, process in reversed(self.children):
             if process.poll() is None:
@@ -301,8 +314,12 @@ def start_components(runtime, data):
             if init.wait(timeout=90):
                 raise RuntimeError('graph-init failed; inspect logs')
             supervisor.children = [(n, p) for n, p in supervisor.children if p is not init]
+        graph_log = supervisor.logs / 'graph.log'
+        graph_log_start = graph_log.stat().st_size if graph_log.exists() else 0
+        graph_deadline = time.monotonic() + 90
         graph_process = supervisor.launch('graph', graph + ['serve'], env)
         supervisor.ready(graph_process, 'http://127.0.0.1:9403/api/v1/health')
+        supervisor.ready_vectorlink(graph_log_start, graph_deadline)
         supervisor.launch('service', [sys.executable, '-m', 'knowledge_atlas.cli', 'serve',
                                     '--config', data / 'service-config.json'], env)
         deadline = time.monotonic() + 30

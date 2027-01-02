@@ -308,9 +308,9 @@ def test_preflight_rejects_wal_transition_after_physical_header_read(tmp_path, m
     probe = storage._probe
     wal_contents = None
 
-    def switch_after_header(command, *args):
+    def switch_after_header(command, *args, **kwargs):
         nonlocal wal_contents
-        reply = probe(command, *args)
+        reply = probe(command, *args, **kwargs)
         if command == 'header' and args[0] == path and wal_contents is None:
             with closing(sqlite3.connect(path)) as db:
                 assert db.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
@@ -323,6 +323,27 @@ def test_preflight_rejects_wal_transition_after_physical_header_read(tmp_path, m
         check_service_storage(service)
     assert wal_contents is not None and path.read_bytes() == wal_contents
     assert list(service.service_root.iterdir()) == [path]
+
+
+def test_stalled_header_helper_refuses_startup_without_writing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from knowledge_atlas import launcher, storage
+    from knowledge_atlas.operations import initialize_service_storage
+
+    root = tmp_path / 'service'
+    initialize_service_storage(ServiceContext(root))
+    original = {file.name: file.read_bytes() for file in root.iterdir()}
+    helper = tmp_path / 'stalled-probe.py'
+    helper.write_text('import time\ntime.sleep(2)\n')
+    monkeypatch.setattr(storage, '_PROBE_PROGRAM', helper)
+    monkeypatch.setattr(storage, '_HEADER_INSPECTION_SECONDS', .1)
+    monkeypatch.setattr(launcher, 'subprocess', SimpleNamespace(
+        Popen=lambda *_a, **_kw: pytest.fail('started service process'), DEVNULL=launcher.subprocess.DEVNULL))
+
+    with pytest.raises(RuntimeError, match='SQLite inspection helper timed out'):
+        launcher.ensure_service({'service_root': str(root)})
+
+    assert {file.name: file.read_bytes() for file in root.iterdir()} == original
 
 
 @pytest.mark.parametrize(('installation', 'entry'), [

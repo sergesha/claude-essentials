@@ -35,6 +35,12 @@ REGISTRY_SCHEMA = (
 )
 
 
+def _sqlite_busy(error):
+    # Extended result codes retain the primary code in the low byte.
+    return isinstance(error, sqlite3.OperationalError) and (
+        getattr(error, 'sqlite_errorcode', 0) & 0xFF) == sqlite3.SQLITE_BUSY
+
+
 def _verify_registry(db):
     from .storage import verify_schema
     verify_schema(db, REGISTRY_SCHEMA)
@@ -77,6 +83,8 @@ def _check_registry(context, *, locked=False, recover=False):
             return
         validate_database(path, _verify_registry, recover=recover)
     except (ValueError, TypeError, AttributeError, sqlite3.Error) as error:
+        if _sqlite_busy(error):
+            raise AtlasError('busy', 'another connection holds the service registry lock', 409) from error
         raise AtlasError('unsupported_storage', f'unsupported service registry: {error}', 422) from error
 
 
@@ -545,15 +553,22 @@ class Dispatcher:
     def _loop(self):
         while not self.stopping.is_set():
             self.wakeup.clear()
-            with database(self.context) as db:
-                running = [row[0] for row in db.execute("SELECT operation_id FROM operations WHERE state='running'")]
-                queued = db.execute("SELECT 1 FROM operations WHERE state='queued' LIMIT 1").fetchone()
-            for identifier in running:
-                inspect_operation(self.context, identifier)
-            if queued and not is_locked(self.context.service_root/'writer.lock'):
-                process = dispatch(self.context)
-                process.join()
-                continue
+            try:
+                with database(self.context) as db:
+                    running = [row[0] for row in db.execute("SELECT operation_id FROM operations WHERE state='running'")]
+                    queued = db.execute("SELECT 1 FROM operations WHERE state='queued' LIMIT 1").fetchone()
+                for identifier in running:
+                    inspect_operation(self.context, identifier)
+                if queued and not is_locked(self.context.service_root/'writer.lock'):
+                    process = dispatch(self.context)
+                    process.join()
+                    continue
+            except AtlasError as error:
+                if error.code != 'busy':
+                    raise
+            except sqlite3.OperationalError as error:
+                if not _sqlite_busy(error):
+                    raise
             # Independent submitters and workers surviving a service restart
             # cannot signal this dispatcher. Reconcile those on a slower timer.
             if not self.stopping.is_set():

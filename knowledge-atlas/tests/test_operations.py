@@ -222,6 +222,62 @@ def test_dispatcher_drains_queue_and_shutdown_reports_active_work(tmp_path):
         dispatcher.stop(wait=True)
 
 
+def test_dispatcher_retries_a_busy_registry(tmp_path, monkeypatch):
+    from contextlib import closing
+    import sqlite3
+    import threading
+    from knowledge_atlas import operations
+
+    context = ServiceContext(tmp_path / 'service')
+    queued = submit(context, request(path=str(tmp_path / 'atlas')))
+    connect = sqlite3.connect
+    check_registry = operations._check_registry
+    contention = []
+    allow_scan = threading.Event()
+    observed = threading.Event()
+
+    def connect_without_dispatcher_wait(*args, **kwargs):
+        if threading.current_thread().name == 'atlas-dispatcher':
+            kwargs['timeout'] = 0
+        return connect(*args, **kwargs)
+
+    def record_contention(*args, **kwargs):
+        if threading.current_thread().name == 'atlas-dispatcher':
+            assert allow_scan.wait(timeout=10)
+        try:
+            return check_registry(*args, **kwargs)
+        except AtlasError as error:
+            contention.append((error.code, getattr(error.__cause__, 'sqlite_errorcode', None)))
+            observed.set()
+            raise
+
+    monkeypatch.setattr(sqlite3, 'connect', connect_without_dispatcher_wait)
+    monkeypatch.setattr(operations, '_check_registry', record_contention)
+    dispatcher = operations.Dispatcher(context)
+    dispatcher.start()
+    try:
+        registry = context.service_root / 'operations.sqlite3'
+        with closing(connect(registry)) as writer:
+            writer.execute('BEGIN EXCLUSIVE')
+            original = registry.read_bytes()
+            allow_scan.set()
+            assert observed.wait(timeout=10)
+            row = writer.execute('SELECT state, attempt FROM operations WHERE operation_id=?',
+                                 (queued.operation_id,)).fetchone()
+            assert row == ('queued', queued.attempt)
+            assert registry.read_bytes() == original
+            assert not (tmp_path / 'atlas').exists()
+        assert contention[0] == ('busy', sqlite3.SQLITE_BUSY)
+        dispatcher.wakeup.set()
+        result = wait_for(context, queued.operation_id, 'succeeded')
+        assert result.attempt == queued.attempt
+    finally:
+        dispatcher.stopping.set()
+        allow_scan.set()
+        dispatcher.wakeup.set()
+        dispatcher.thread.join(timeout=10)
+
+
 def test_stale_empty_atlas_request_has_no_canonical_effect(tmp_path):
     context = ServiceContext(tmp_path/'service')
     operation = submit(context, ActionRequest('atlas.create', request_id=str(uuid.uuid4()),
@@ -845,22 +901,22 @@ def test_registry_preflight_admits_reads_while_current_writer_progresses(tmp_pat
     service = ServiceContext(tmp_path / 'service')
     project = create_project(service, tmp_path / 'project')
     path = service.service_root / 'operations.sqlite3'
-    stop = tmp_path / 'stop-writer'
-    script = """import sqlite3, sys, time
-from pathlib import Path
+    script = """import select, sqlite3, sys
 db = sqlite3.connect(sys.argv[1], isolation_level=None)
-deadline = time.monotonic() + 20
 count = 0
-while time.monotonic() < deadline and not Path(sys.argv[3]).exists():
+while True:
     count += 1
     db.execute('UPDATE atlases SET git_url=? WHERE atlas_id=?',
                (f'https://example.invalid/project?revision={count}', sys.argv[2]))
     if count == 1:
         print('writing', flush=True)
+    # Give readers a turn and stop when the test closes its end of the pipe.
+    if select.select([sys.stdin], [], [], 0.01)[0]:
+        break
 db.close()
 """
-    proc = subprocess.Popen([sys.executable, '-c', script, str(path), project, str(stop)],
-                            stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen([sys.executable, '-c', script, str(path), project],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert proc.stdout.readline().strip() == 'writing'
         observed = []
@@ -871,9 +927,15 @@ db.close()
             observed.append(int(binding.git_url.rsplit('=', 1)[1]))
         assert observed[-1] > observed[0] and proc.poll() is None
     finally:
-        stop.touch()
-        assert proc.wait(timeout=10) == 0
-        proc.stdout.close()
+        proc.stdin.close()
+        try:
+            assert proc.wait(timeout=10) == 0
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            proc.stdout.close()
 
 
 @pytest.mark.parametrize('selection', [
